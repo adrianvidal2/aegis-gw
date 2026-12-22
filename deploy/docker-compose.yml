@@ -1,0 +1,29 @@
+services:
+  aegis-gw:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: aegis-gw:latest
+    container_name: aegis-gw
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      # Data Plane (OpenAI / Anthropic / MCP HTTP)
+      - "127.0.0.1:8090:8090"
+      # Control Plane (UI / HITL / Metrics — keep bound to loopback or internal VPN)
+      - "127.0.0.1:61890:61890"
+    volumes:
+      - ../config/aegis-gw.production.example.toml:/etc/aegis-gw/aegis-gw.toml:ro
+      - ../models:/app/models:ro
+      - aegis_audit_data:/var/log/aegis-gw
+    environment:
+      - RUST_LOG=info,aegis_proxy=info,aegis_mcp=info
+      # Inject real secrets here for Zero-Exposure SecretBroker (`env_source`)
+      # - GITHUB_PAT_REAL=...
+
+volumes:
+  aegis_audit_data:

@@ -8,6 +8,7 @@ members = [
     "crates/aegis-vault",
     "crates/aegis-policy",
     "crates/aegis-mcp",
+    "crates/aegis-bench",
     "crates/aegis-proxy",
     "crates/aegis-tui",
     "crates/aegis-cli",
@@ -18,7 +19,7 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Adrian Vidal Lorenzo"]
-repository = "https://github.com/adrianvidallorenzo/aegis-gw"
+repository = "https://github.com/adrianvidal2/aegis-gw"
 
 [workspace.dependencies]
 aho-corasick = "1.1"
@@ -59,6 +60,7 @@ aegis-tier1 = { path = "crates/aegis-tier1" }
 aegis-vault = { path = "crates/aegis-vault" }
 aegis-policy = { path = "crates/aegis-policy" }
 aegis-mcp = { path = "crates/aegis-mcp" }
+aegis-bench = { path = "crates/aegis-bench" }
 aegis-proxy = { path = "crates/aegis-proxy" }
 aegis-tui = { path = "crates/aegis-tui" }
 

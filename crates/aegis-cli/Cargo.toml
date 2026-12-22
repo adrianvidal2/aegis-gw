@@ -9,6 +9,7 @@ name = "aegis-gw"
 path = "src/main.rs"
 
 [dependencies]
+aegis-bench.workspace = true
 aegis-core.workspace = true
 aegis-mcp.workspace = true
 aegis-policy.workspace = true

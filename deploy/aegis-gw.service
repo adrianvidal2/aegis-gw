@@ -1,0 +1,36 @@
+[Unit]
+Description=aegis-gw — Sovereign AI Control Plane & Cognitive MCP Firewall
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/aegis-gw serve --config /etc/aegis-gw/aegis-gw.toml
+Restart=on-failure
+RestartSec=3
+
+# Hardened Linux sandboxing
+DynamicUser=yes
+StateDirectory=aegis-gw
+LogsDirectory=aegis-gw
+ConfigurationDirectory=aegis-gw
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/log/aegis-gw /var/lib/aegis-gw
+
+# Strict resource caps so Basalt/GPU inference on the host is never starved
+MemoryMax=512M
+CPUQuota=300%
+
+Environment=RUST_LOG=info,aegis_proxy=info,aegis_mcp=info
+
+[Install]
+WantedBy=multi-user.target

@@ -113,6 +113,21 @@ enum Commands {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+
+    /// Run AegisBench-ES/MCP reproducible security & privacy evaluation suite
+    Eval {
+        /// Optional TOML config (enable [semantic] to compare Tier-0 vs Tier-0+Tier-1 ONNX)
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+
+        /// Optional path to write machine-readable JSON evaluation report
+        #[arg(long)]
+        json_out: Option<PathBuf>,
+
+        /// Optional path to write publication-ready Markdown benchmark report
+        #[arg(long)]
+        markdown_out: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -208,6 +223,32 @@ fn main() -> Result<()> {
             ))?;
             if exit_code != 0 {
                 std::process::exit(exit_code);
+            }
+            Ok(())
+        }
+        Commands::Eval {
+            config,
+            json_out,
+            markdown_out,
+        } => {
+            let cfg = match config {
+                Some(path) => AegisConfig::from_file(path)?,
+                None => AegisConfig::default(),
+            };
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?;
+            let report = rt.block_on(aegis_bench::run_aegis_bench(&cfg))?;
+            print!("{}", aegis_bench::render_terminal_summary(&report));
+
+            if let Some(jpath) = json_out {
+                std::fs::write(&jpath, serde_json::to_string_pretty(&report)?)?;
+                println!("\nWrote JSON report -> {}", jpath.display());
+            }
+            if let Some(mpath) = markdown_out {
+                std::fs::write(&mpath, aegis_bench::render_markdown_report(&report))?;
+                println!("Wrote Markdown report -> {}", mpath.display());
             }
             Ok(())
         }
