@@ -58,13 +58,16 @@ pub fn decode_bio_spans(
         {
             let mean_conf = cur_prob_sum / (cur_tok_count as f32);
             if mean_conf >= confidence_threshold {
-                out.push(Span {
-                    start: global_byte_offset + cur_start,
-                    end: global_byte_offset + cur_end,
-                    kind,
-                    confidence: mean_conf,
-                    source: "tier1:onnx_ner".to_string(),
-                });
+                let (healed_start, healed_end) = heal_word_boundaries(text, cur_start, cur_end);
+                if healed_start < healed_end {
+                    out.push(Span {
+                        start: global_byte_offset + healed_start,
+                        end: global_byte_offset + healed_end,
+                        kind,
+                        confidence: mean_conf,
+                        source: "tier1:onnx_ner".to_string(),
+                    });
+                }
             }
         }
     };
@@ -179,6 +182,66 @@ pub fn merge_tier0_and_tier1_spans(
     resolve_overlaps(text, combined)
 }
 
+fn heal_word_boundaries(text: &str, mut start: usize, mut end: usize) -> (usize, usize) {
+    // 1. Trim leading and trailing whitespace (SentencePiece/BPE tokens often include a leading space)
+    while start < end {
+        let Some(ch) = text[start..end].chars().next() else {
+            break;
+        };
+        if ch.is_whitespace() {
+            start += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    while start < end {
+        let Some(ch) = text[start..end].chars().next_back() else {
+            break;
+        };
+        if ch.is_whitespace() {
+            end -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if start >= end {
+        return (start, end);
+    }
+
+    // 2. Subword healing: if a span begins or ends mid-word (e.g., "ar" + "ritmia" -> "ritmia"),
+    //    expand smoothly to the surrounding alphabetic word boundary (bounded to 16 bytes each side).
+    if text[start..].chars().next().is_some_and(char::is_alphabetic) {
+        let mut expanded = 0usize;
+        while start > 0 && expanded < 16 {
+            let Some(prev) = text[..start].chars().next_back() else {
+                break;
+            };
+            if prev.is_alphabetic() {
+                start -= prev.len_utf8();
+                expanded += prev.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+    if text[..end].chars().next_back().is_some_and(char::is_alphabetic) {
+        let mut expanded = 0usize;
+        while end < text.len() && expanded < 16 {
+            let Some(next) = text[end..].chars().next() else {
+                break;
+            };
+            if next.is_alphabetic() {
+                end += next.len_utf8();
+                expanded += next.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+
+    (start, end)
+}
+
 fn argmax_softmax(row: &[f32]) -> (usize, f32) {
     let mut max_val = f32::NEG_INFINITY;
     let mut best_idx = 0usize;
@@ -275,5 +338,32 @@ mod tests {
         let p_cal = softmax_binary_positive(&[0.0, 4.0], 2.0);
         assert!(p_sharp > 0.98);
         assert!(p_cal < p_sharp && p_cal > 0.85);
+    }
+
+    #[test]
+    fn heals_midword_subword_and_trims_leading_space() {
+        let text = "La paciente ingresó por arritmia severa";
+        let labels = vec!["O".into(), "B-HEALTH".into(), "I-HEALTH".into()];
+        let ar_start = text.find(" ar").unwrap();
+        let rit_start = text.find("rit").unwrap();
+        let mia_start = text.find("mia").unwrap();
+        let mia_end = mia_start + "mia".len();
+
+        let offsets = vec![
+            (0, 0),
+            (ar_start, rit_start),   // " ar" mistakenly predicted O
+            (rit_start, mia_start),  // "rit" predicted I-HEALTH
+            (mia_start, mia_end),    // "mia" predicted I-HEALTH
+        ];
+        let logits = vec![
+            5.0, 0.0, 0.0,
+            4.0, 0.0, 0.0,
+            0.0, 0.0, 6.0,
+            0.0, 0.0, 6.0,
+        ];
+        let spans = decode_bio_spans(text, 0, &offsets, &logits, &labels, 0.75);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(&text[spans[0].start..spans[0].end], "arritmia");
+        assert_eq!(spans[0].kind, EntityKind::HealthData);
     }
 }

@@ -51,7 +51,7 @@ LABEL2ID = {lbl: idx for idx, lbl in enumerate(NER_LABELS)}
 
 
 class AegisMultiTaskEncoder(nn.Module):
-    def __init__(self, backbone_name: str, num_ner_labels: int = len(NER_LABELS), dropout: float = 0.15):
+    def __init__(self, backbone_name: str, num_ner_labels: int = len(NER_LABELS), dropout: float = 0.20):
         super().__init__()
         remote = backbone_name.startswith("EuroBERT/")
         self.config = AutoConfig.from_pretrained(backbone_name, trust_remote_code=remote)
@@ -168,24 +168,39 @@ def extract_bio_entities(tag_ids: list[int]) -> set[tuple[int, int, str]]:
     return spans
 
 
+def compute_ece(probs: np.ndarray, labels: np.ndarray, bins: int = 10) -> float:
+    if len(probs) == 0:
+        return 0.0
+    edges = np.linspace(0.0, 1.0, bins + 1)
+    total = len(probs)
+    ece = 0.0
+    for i in range(bins):
+        m = (probs >= edges[i]) & (probs < edges[i + 1] if i < bins - 1 else probs <= edges[i + 1])
+        if m.sum() > 0:
+            ece += (m.sum() / total) * abs(float(probs[m].mean()) - float(labels[m].mean()))
+    return round(float(ece), 4)
+
+
 def fit_temperature(logits: np.ndarray, labels: np.ndarray) -> float:
+    """Calibrates temperature strictly in [1.0, 5.0] on OOD val logits so calibration NEVER
+    artificially sharpens overconfident predictions (T < 1.0)."""
     if len(logits) == 0:
         return 1.0
     logits_t = torch.tensor(logits, dtype=torch.float32)
     labels_t = torch.tensor(labels, dtype=torch.long)
     log_temp = nn.Parameter(torch.zeros(1))
-    opt = torch.optim.LBFGS([log_temp], lr=0.1, max_iter=35)
+    opt = torch.optim.LBFGS([log_temp], lr=0.1, max_iter=40)
     ce = nn.CrossEntropyLoss()
 
     def closure():
         opt.zero_grad()
-        temp = torch.exp(log_temp).clamp(0.25, 5.0)
+        temp = torch.exp(log_temp).clamp(1.0, 5.0)
         loss = ce(logits_t / temp, labels_t)
         loss.backward()
         return loss
 
     opt.step(closure)
-    return float(torch.exp(log_temp).clamp(0.25, 5.0).item())
+    return float(torch.exp(log_temp).clamp(1.0, 5.0).item())
 
 
 def softmax_pos(logits: np.ndarray, temp: float = 1.0) -> np.ndarray:
@@ -282,9 +297,11 @@ def evaluate(model: nn.Module, val_loader: DataLoader, device: torch.device, use
         iy = np.concatenate(inj_labels_all)
         ip = il.argmax(axis=-1)
         probs = softmax_pos(il)
+        neg_mask = iy == 0
         metrics["xpia_precision"] = round(float(precision_score(iy, ip, zero_division=0)), 4)
         metrics["xpia_recall"] = round(float(recall_score(iy, ip, zero_division=0)), 4)
         metrics["xpia_f1"] = round(float(f1_score(iy, ip, zero_division=0)), 4)
+        metrics["xpia_fpr"] = round(float((ip[neg_mask] == 1).mean()) if neg_mask.any() else 0.0, 4)
         metrics["xpia_auc"] = round(float(roc_auc_score(iy, probs)) if len(np.unique(iy)) > 1 else 1.0, 4)
         metrics["_inj_logits"] = il
         metrics["_inj_labels"] = iy
@@ -296,9 +313,11 @@ def evaluate(model: nn.Module, val_loader: DataLoader, device: torch.device, use
         py = np.concatenate(pois_labels_all)
         pp = pl.argmax(axis=-1)
         probs = softmax_pos(pl)
+        neg_mask = py == 0
         metrics["mcp_precision"] = round(float(precision_score(py, pp, zero_division=0)), 4)
         metrics["mcp_recall"] = round(float(recall_score(py, pp, zero_division=0)), 4)
         metrics["mcp_f1"] = round(float(f1_score(py, pp, zero_division=0)), 4)
+        metrics["mcp_fpr"] = round(float((pp[neg_mask] == 1).mean()) if neg_mask.any() else 0.0, 4)
         metrics["mcp_auc"] = round(float(roc_auc_score(py, probs)) if len(np.unique(py)) > 1 else 1.0, 4)
         metrics["_pois_logits"] = pl
         metrics["_pois_labels"] = py
@@ -331,18 +350,20 @@ def main() -> None:
     parser.add_argument("--dataset", type=Path, default=None, help="Single JSONL (auto 90/10 split)")
     parser.add_argument("--train-file", type=Path, default=None)
     parser.add_argument("--val-file", type=Path, default=None)
-    parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/mmbert-v2"))
-    parser.add_argument("--epochs", type=int, default=4)
-    parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--lr", type=float, default=5e-5)
-    parser.add_argument("--max-len", type=int, default=256)
-    parser.add_argument("--label-smoothing", type=float, default=0.02)
+    parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/mmbert-v3"))
+    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--batch-size", type=int, default=24)
+    parser.add_argument("--lr", type=float, default=3.5e-5)
+    parser.add_argument("--max-len", type=int, default=384)
+    parser.add_argument("--label-smoothing", type=float, default=0.05)
+    parser.add_argument("--dropout", type=float, default=0.20)
+    parser.add_argument("--weight-decay", type=float, default=0.03)
     args = parser.parse_args()
 
     backbone_id = BACKBONES[args.backbone]
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
-    print(f"Training Aegis-Encoder-v2 | backbone={backbone_id} | device={device} | bf16={use_bf16}")
+    print(f"Training Aegis-Encoder-v3 | backbone={backbone_id} | device={device} | bf16={use_bf16} | max_len={args.max_len}")
 
     if args.train_file and args.val_file:
         train_rows = load_jsonl(args.train_file)
@@ -364,7 +385,7 @@ def main() -> None:
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=4, pin_memory=True)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size * 2, shuffle=False, num_workers=4, pin_memory=True)
 
-    model = AegisMultiTaskEncoder(backbone_id, dropout=0.15).to(device)
+    model = AegisMultiTaskEncoder(backbone_id, dropout=args.dropout).to(device)
     if hasattr(model.encoder, "gradient_checkpointing_enable"):
         model.encoder.gradient_checkpointing_enable()
 
@@ -374,16 +395,16 @@ def main() -> None:
     backbone_params = [p for p in model.parameters() if id(p) not in head_ids]
     optimizer = torch.optim.AdamW(
         [
-            {"params": backbone_params, "lr": args.lr, "weight_decay": 0.01},
-            {"params": head_params, "lr": args.lr * 3.0, "weight_decay": 0.01},
+            {"params": backbone_params, "lr": args.lr, "weight_decay": args.weight_decay},
+            {"params": head_params, "lr": args.lr * 3.0, "weight_decay": args.weight_decay},
         ]
     )
 
     total_steps = len(train_loader) * args.epochs
-    scheduler = get_cosine_schedule_with_warmup(optimizer, int(total_steps * 0.08), total_steps)
+    scheduler = get_cosine_schedule_with_warmup(optimizer, int(total_steps * 0.10), total_steps)
 
-    # Upweight entity tags slightly over O (label 0) so NER recall stays high without harming precision
-    ner_weights = torch.tensor([0.7] + [1.25] * (len(NER_LABELS) - 1), device=device)
+    # Gentle entity weighting to keep NER recall high while suppressing false positive hallucinations
+    ner_weights = torch.tensor([0.85] + [1.15] * (len(NER_LABELS) - 1), device=device)
     ner_ce = nn.CrossEntropyLoss(weight=ner_weights, ignore_index=-100, label_smoothing=args.label_smoothing)
     cls_ce = nn.CrossEntropyLoss(ignore_index=-100, label_smoothing=args.label_smoothing)
 
@@ -411,7 +432,7 @@ def main() -> None:
                 if (inj_y != -100).any():
                     loss = loss + 1.0 * cls_ce(inj_l, inj_y)
                 if (pois_y != -100).any():
-                    loss = loss + 1.0 * cls_ce(pois_l, pois_y)
+                    loss = loss + 1.2 * cls_ce(pois_l, pois_y)
 
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -435,13 +456,22 @@ def main() -> None:
             best_metrics = val_m
             torch.save({"backbone": backbone_id, "state_dict": model.state_dict()}, args.output_dir / "model.pt")
 
-    # Fit Temperature Scaling on best checkpoint validation logits
-    inj_temp = fit_temperature(best_metrics.pop("_inj_logits", np.array([])), best_metrics.pop("_inj_labels", np.array([])))
-    pois_temp = fit_temperature(best_metrics.pop("_pois_logits", np.array([])), best_metrics.pop("_pois_labels", np.array([])))
+    # Fit Temperature Scaling strictly in [1.0, 5.0] on best checkpoint OOD validation logits
+    inj_logits_best = best_metrics.pop("_inj_logits", np.array([]))
+    inj_labels_best = best_metrics.pop("_inj_labels", np.array([]))
+    pois_logits_best = best_metrics.pop("_pois_logits", np.array([]))
+    pois_labels_best = best_metrics.pop("_pois_labels", np.array([]))
+
+    inj_temp = fit_temperature(inj_logits_best, inj_labels_best)
+    pois_temp = fit_temperature(pois_logits_best, pois_labels_best)
+    best_metrics["xpia_ece_raw"] = compute_ece(softmax_pos(inj_logits_best, 1.0), inj_labels_best) if len(inj_logits_best) else 0.0
+    best_metrics["xpia_ece_cal"] = compute_ece(softmax_pos(inj_logits_best, inj_temp), inj_labels_best) if len(inj_logits_best) else 0.0
+    best_metrics["mcp_ece_raw"] = compute_ece(softmax_pos(pois_logits_best, 1.0), pois_labels_best) if len(pois_logits_best) else 0.0
+    best_metrics["mcp_ece_cal"] = compute_ece(softmax_pos(pois_logits_best, pois_temp), pois_labels_best) if len(pois_logits_best) else 0.0
 
     tokenizer.save_pretrained(args.output_dir)
     meta = {
-        "model_version": f"aegis-encoder-v2-{args.backbone}-int8",
+        "model_version": f"aegis-encoder-v3.1-{args.backbone}-int8",
         "max_seq_len": 512,
         "max_window_chars": 1500,
         "stride_chars": 1250,
