@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>aegis-gw — Control Plane</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #121826;
+      --panel2: #0e1420;
+      --border: #232d42;
+      --text: #e2e8f0;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --purple: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 18px;
+      background: var(--bg); color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+    }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      border: 1px solid var(--border); background: var(--panel); border-radius: 8px;
+      padding: 12px 16px; margin-bottom: 14px; gap: 8px;
+    }
+    .brand { font-size: 16px; font-weight: 700; color: var(--accent); letter-spacing: 0.5px; }
+    .pill {
+      display: inline-block; padding: 3px 8px; border-radius: 999px;
+      border: 1px solid var(--border); background: #0f1522; margin-left: 6px; font-size: 12px;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
+    }
+    .label { color: var(--muted); font-size: 11px; text-transform: uppercase; margin-bottom: 6px; }
+    .val { font-size: 22px; font-weight: 700; color: var(--text); }
+    .sub { color: var(--muted); font-size: 11px; margin-top: 4px; }
+    .ok { color: var(--ok); }
+    .warn { color: var(--warn); }
+    .err { color: var(--err); }
+    .accent { color: var(--accent); }
+    .purple { color: var(--purple); }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+    tbody tr { cursor: pointer; }
+    tbody tr:hover { background: #182236; }
+    .section-title { font-size: 12px; color: var(--accent); text-transform: uppercase; margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; }
+    .two-col { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-bottom: 14px; }
+    .diff-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+    @media (max-width: 1050px) { .two-col, .diff-grid { grid-template-columns: 1fr; } }
+    .events { max-height: 360px; overflow-y: auto; }
+    .ev { padding: 5px 0; border-bottom: 1px dashed #1c2538; line-height: 1.4; }
+    .badge {
+      display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700;
+      margin-right: 4px;
+    }
+    .b-STREAMING, .b-PREFILL { background: #0c4a6e; color: #7dd3fc; }
+    .b-QUEUED { background: #78350f; color: #fcd34d; }
+    .b-COMPLETED { background: #14532d; color: #86efac; }
+    .b-ERROR, .b-REJECTED { background: #7f1d1d; color: #fca5a5; }
+    .b-pii { background: #4c1d95; color: #ddd6fe; }
+    pre.box {
+      background: var(--panel2); border: 1px solid var(--border); border-radius: 6px;
+      padding: 10px; margin: 4px 0 0; white-space: pre-wrap; word-break: break-word;
+      max-height: 220px; overflow-y: auto; font-size: 12px; line-height: 1.45;
+    }
+    textarea {
+      width: 100%; min-height: 76px; background: var(--panel2); color: var(--text);
+      border: 1px solid var(--border); border-radius: 6px; padding: 10px;
+      font-family: inherit; font-size: 12px; resize: vertical;
+    }
+    button {
+      background: #0284c7; color: #fff; border: none; border-radius: 6px;
+      padding: 7px 14px; font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    button:hover { background: #0369a1; }
+    button.ghost { background: transparent; border: 1px solid var(--border); color: var(--muted); }
+    button.ghost:hover { color: var(--text); border-color: var(--accent); }
+    canvas { width: 100%; height: 58px; display: block; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <span class="brand">AEGIS-GW</span>
+      <span class="pill" id="ver">v0.1.0</span>
+      <span class="pill">Data: <span id="dataBind">-</span></span>
+      <span class="pill">Admin: <span id="adminBind">-</span></span>
+      <span class="pill">Mode: <span id="mode" class="accent">-</span></span>
+    </div>
+    <div>
+      <span class="pill">RAM: <span id="rss" class="ok">-</span></span>
+      <span class="pill">VRAM: <span id="vram" class="ok">0.0 MiB</span></span>
+      <span class="pill">PII Ocultadas: <span id="piiTotal" class="purple">0</span></span>
+      <span class="pill">SSE: <span id="conn" class="warn">connecting...</span></span>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">Decode Throughput (avg)</div>
+      <div class="val accent" id="toks">0.0 tok/s</div>
+      <canvas id="spark" width="320" height="58"></canvas>
+    </div>
+    <div class="card">
+      <div class="label">TTFT (p50 / p99)</div>
+      <div class="val" id="ttft">0 ms / 0 ms</div>
+      <div class="sub">Overhead GW p99: <span id="ovhd" class="ok">0 μs</span> · Cache BLAKE3: <span id="cacheRate" class="accent">0%</span> · Hybrid: <span id="hyb" class="warn">0</span></div>
+    </div>
+    <div class="card">
+      <div class="label">Tokens Totales</div>
+      <div class="val" id="tokens">0 / 0</div>
+      <div class="sub">Prompt / Completion · Think: <span id="thinkPct" class="purple">0%</span></div>
+    </div>
+    <div class="card">
+      <div class="label">Upstreams & Slots</div>
+      <div id="upstreams" class="sub" style="font-size:12px;color:var(--text)">-</div>
+    </div>
+  </div>
+
+  <div class="two-col">
+    <div class="card">
+      <h3 class="section-title">
+        <span>Peticiones Activas y Recientes (haz clic en una fila para ver el Diff)</span>
+      </h3>
+      <div style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Estado</th>
+              <th>Usuario / Proceso</th>
+              <th>Dirección</th>
+              <th>Ruta</th>
+              <th>PII</th>
+              <th>In/Out (Thk)</th>
+              <th>TTFT</th>
+              <th>tok/s</th>
+              <th>Ovhd</th>
+            </tr>
+          </thead>
+          <tbody id="reqBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 class="section-title">Feed de Control y Seguridad</h3>
+      <div class="events" id="events"></div>
+    </div>
+  </div>
+
+  <!-- Inspector Diff Lado a Lado -->
+  <div class="card" id="diffPanel" style="display:none; margin-bottom:14px;">
+    <h3 class="section-title">
+      <span id="diffTitle">Inspector Diff Lado a Lado</span>
+      <button class="ghost" onclick="document.getElementById('diffPanel').style.display='none'">Cerrar</button>
+    </h3>
+    <div id="diffMeta" class="sub" style="margin-bottom:8px;"></div>
+    <div id="diffBadges" style="margin-bottom:8px;"></div>
+    <div class="diff-grid">
+      <div>
+        <div class="label">1. Prompt Original (recibido del cliente)</div>
+        <pre class="box" id="diffOrig"></pre>
+      </div>
+      <div>
+        <div class="label">2. Prompt Anonimizado (enviado al LLM)</div>
+        <pre class="box" id="diffAnon"></pre>
+      </div>
+      <div>
+        <div class="label">3. Respuesta Cruda del LLM (con placeholders)</div>
+        <pre class="box" id="diffRaw"></pre>
+      </div>
+      <div>
+        <div class="label">4. Respuesta Re-hidratada (entregada al cliente)</div>
+        <pre class="box" id="diffReh"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- Playground Tier 0 + Vault -->
+  <div class="card">
+    <h3 class="section-title">
+      <span>Playground Tier 0 SIMD + Vault XChaCha20-Poly1305 (Prueba instantánea en μs)</span>
+      <button onclick="runPlayground()">Analizar y Anonimizar</button>
+    </h3>
+    <textarea id="pgInput">El cliente con DNI 12345678Z y cuenta ES91 2100 0418 4502 0005 1332 escribió desde ana.garcia@empresa.es (+34 612 345 678) sobre el servidor 192.168.10.42 (db01.corp) con clave AKIAIOSFODNN7EXAMPLE.</textarea>
+    <div id="pgMeta" class="sub" style="margin-top:8px;"></div>
+    <div id="pgBadges" style="margin-top:6px;"></div>
+    <div class="diff-grid" id="pgResult" style="display:none;">
+      <div>
+        <div class="label">Texto Anonimizado (enviado al LLM)</div>
+        <pre class="box" id="pgAnon"></pre>
+      </div>
+      <div>
+        <div class="label">Texto Re-hidratado (restaurado desde Vault)</div>
+        <pre class="box" id="pgReh"></pre>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function drawSpark(values) {
+      const c = document.getElementById('spark');
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, c.width, c.height);
+      if (!values || values.length < 2) return;
+      const max = Math.max(...values, 1);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      values.forEach((v, i) => {
+        const x = (i / (values.length - 1)) * (c.width - 4) + 2;
+        const y = c.height - 6 - (v / max) * (c.height - 12);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    }
+
+    async function inspectTrace(id) {
+      const panel = document.getElementById('diffPanel');
+      panel.style.display = 'block';
+      document.getElementById('diffTitle').textContent = 'Inspector Diff — Petición #' + id;
+      const r = await fetch('/_admin/traces/' + id);
+      if (!r.ok) {
+        document.getElementById('diffMeta').textContent = 'Traza no disponible (puede haber salido del buffer o inspect_local=false).';
+        return;
+      }
+      const t = await r.json();
+      document.getElementById('diffMeta').textContent =
+        `Modo: ${t.mode} · Sesión: ${t.session_id} · Tier 0: ${t.tier0_us} μs · Vault: ${t.vault_us} μs · Entidades: ${t.redactions.length}`;
+      document.getElementById('diffBadges').innerHTML = t.redactions.map(x =>
+        `<span class="badge b-pii">${esc(x.kind)} → ${esc(x.placeholder)} (${esc(x.source)})</span>`
+      ).join(' ') || '<span class="sub">Sin entidades anonimizadas en esta petición.</span>';
+      document.getElementById('diffOrig').textContent = t.original_prompt || '(vacío)';
+      document.getElementById('diffAnon').textContent = t.anonymized_prompt || '(vacío)';
+      document.getElementById('diffRaw').textContent = t.raw_llm_output || '(en curso o vacío)';
+      document.getElementById('diffReh').textContent = t.rehydrated_output || '(en curso o vacío)';
+      panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    async function runPlayground() {
+      const text = document.getElementById('pgInput').value;
+      const r = await fetch('/_admin/playground', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, session_id: 'playground-ui' })
+      });
+      if (!r.ok) return;
+      const data = await r.json();
+      document.getElementById('pgResult').style.display = 'grid';
+      document.getElementById('pgMeta').innerHTML =
+        `Tier 0: <span class="ok">${data.tier0_us} μs</span> · Vault XChaCha20: <span class="ok">${data.vault_us} μs</span> · Re-hidratación: <span class="ok">${data.rehydrate_us} μs</span> · Entidades detectadas: <span class="purple">${data.redactions.length}</span>`;
+      document.getElementById('pgBadges').innerHTML = data.redactions.map(x =>
+        `<span class="badge b-pii">${esc(x.kind)} → ${esc(x.placeholder)} (${esc(x.source)})</span>`
+      ).join(' ');
+      document.getElementById('pgAnon').textContent = data.anonymized;
+      document.getElementById('pgReh').textContent = data.rehydrated;
+    }
+
+    function render(s) {
+      document.getElementById('ver').textContent = 'v' + s.version;
+      document.getElementById('dataBind').textContent = s.data_bind;
+      document.getElementById('adminBind').textContent = s.admin_bind;
+      document.getElementById('mode').textContent = s.default_mode;
+      document.getElementById('rss').textContent = s.rss_mib.toFixed(1) + ' MiB';
+      document.getElementById('vram').textContent = s.vram_mib.toFixed(1) + ' MiB';
+      document.getElementById('piiTotal').textContent = s.total_redacted_entities;
+      document.getElementById('toks').textContent = s.avg_decode_tok_s.toFixed(1) + ' tok/s';
+      document.getElementById('ttft').textContent = s.p50_ttft_ms + ' ms / ' + s.p99_ttft_ms + ' ms';
+      document.getElementById('ovhd').textContent = s.p99_overhead_us + ' μs';
+      const totalCache = (s.cache_hits || 0) + (s.cache_misses || 0);
+      const cachePct = totalCache > 0 ? ((s.cache_hits / totalCache) * 100).toFixed(0) + '%' : '0%';
+      document.getElementById('cacheRate').textContent = cachePct + ' (' + (s.cache_hits || 0) + '/' + totalCache + ')';
+      document.getElementById('hyb').textContent = s.hybrid_diverts || 0;
+      document.getElementById('tokens').textContent = s.total_prompt_tokens + ' / ' + s.total_completion_tokens;
+      const thinkPct = s.total_completion_tokens > 0
+        ? ((s.total_reasoning_tokens / s.total_completion_tokens) * 100).toFixed(1)
+        : '0.0';
+      document.getElementById('thinkPct').textContent = thinkPct + '% (' + s.total_reasoning_tokens + ')';
+      drawSpark(s.tok_s_history);
+
+      document.getElementById('upstreams').innerHTML = s.upstreams.map(u =>
+        `<div><b>${esc(u.name)}</b> (${esc(u.base_url)})<br/>` +
+        `Slots: <span class="${u.in_flight >= u.max_in_flight ? 'warn' : 'ok'}">${u.in_flight}/${u.max_in_flight}</span> · ` +
+        `Cola: <span class="${u.queued > 0 ? 'warn' : 'ok'}">${u.queued}</span> · ` +
+        `Req: ${u.total_requests} · Err: <span class="${u.total_errors > 0 ? 'err' : 'ok'}">${u.total_errors}</span></div>`
+      ).join('<hr style="border-color:var(--border);opacity:.4"/>');
+
+      const allReqs = [...(s.active_requests || []), ...(s.recent_requests || [])].slice(0, 40);
+      document.getElementById('reqBody').innerHTML = allReqs.map(r => `
+        <tr onclick="inspectTrace(${r.id})">
+          <td class="accent">#${r.id}</td>
+          <td><span class="badge b-${esc(r.phase)}">${esc(r.phase)}</span></td>
+          <td>${esc(r.actor)} <span style="color:var(--muted)">(${esc(r.auth_source)})</span></td>
+          <td>${esc(r.source_addr)}</td>
+          <td>${esc(r.upstream)}:${esc(r.model)}</td>
+          <td>${r.redacted_entities > 0 ? `<span class="badge b-pii">${r.redacted_entities}</span>` : '<span style="color:var(--muted)">0</span>'}</td>
+          <td>${r.prompt_tokens}/${r.completion_tokens} <span class="purple">(${r.reasoning_tokens})</span></td>
+          <td>${r.ttft_ms != null ? r.ttft_ms + 'ms' : '-'}</td>
+          <td class="accent">${r.decode_tok_s != null ? r.decode_tok_s.toFixed(1) : '-'}</td>
+          <td class="ok">${r.gateway_overhead_us}μs</td>
+        </tr>
+      `).join('');
+
+      document.getElementById('events').innerHTML = (s.recent_events || []).slice(0, 50).map(e => {
+        const ts = new Date(e.timestamp).toLocaleTimeString();
+        return `<div class="ev"><span style="color:var(--muted)">${ts}</span> <span class="accent">[${esc(e.level)}]</span> ${esc(e.message)}</div>`;
+      }).join('');
+    }
+
+    async function init() {
+      const r = await fetch('/_admin/snapshot');
+      if (r.ok) render(await r.json());
+      const es = new EventSource('/_admin/events');
+      es.onopen = () => {
+        const el = document.getElementById('conn');
+        el.textContent = 'LIVE'; el.className = 'ok';
+      };
+      es.onmessage = (ev) => { try { render(JSON.parse(ev.data)); } catch (_) {} };
+      es.onerror = () => {
+        const el = document.getElementById('conn');
+        el.textContent = 'reconnecting...'; el.className = 'warn';
+      };
+    }
+    init();
+  </script>
+</body>
+</html>

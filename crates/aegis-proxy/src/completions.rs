@@ -1,0 +1,1063 @@
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use aegis_core::{AuthSource, ClientIdentity, EntityKind, GatewayMode, Priority};
+use aegis_telemetry::{
+    EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord, lookup_cached_local_peer,
+    resolve_local_tcp_peer,
+};
+use axum::body::Body;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use tokio_stream::wrappers::UnboundedReceiverStream;
+
+use crate::GatewayState;
+use crate::scheduler::SchedulerError;
+use crate::sse_parser::SseStreamInspector;
+use crate::sse_rehydrate::SseRehydratorPipe;
+
+pub async fn handle_chat_completions(
+    State(state): State<Arc<GatewayState>>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body_bytes: Bytes,
+) -> Response {
+    let ingress_start = Instant::now();
+
+    let (identity, needs_async_peer_lookup, key_priority, key_max_tokens_cap, key_rpm_limit) =
+        match resolve_identity_fast(&state, peer_addr, &headers) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+
+    // Enforce per-key RPM rate limit if configured
+    if let Some(rpm) = key_rpm_limit
+        && let Err(retry_after) = state.rpm_limiter.check_and_record(&identity.user, rpm)
+    {
+        state.telemetry.push_event(
+            EventLevel::Policy,
+            None,
+            format!(
+                "RPM limit ({rpm}/min) exceeded for user '{}' — retry after {retry_after}s",
+                identity.user
+            ),
+        );
+        let mut resp = json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("rate limit exceeded ({rpm} rpm); retry after {retry_after}s"),
+        );
+        if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        return resp;
+    }
+
+    let mut payload: Value = match serde_json::from_slice(&body_bytes) {
+        Ok(v) => v,
+        Err(err) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!("invalid JSON body: {err}"),
+            );
+        }
+    };
+
+    let model = payload
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("default")
+        .to_string();
+
+    let stream = payload
+        .get("stream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    // Priority: explicit header > API key default > Normal
+    let priority = headers
+        .get("x-gw-priority")
+        .and_then(|v| v.to_str().ok())
+        .and_then(Priority::from_header_str)
+        .unwrap_or(key_priority);
+
+    // Effective mode: X-GW-Mode header overrides default_mode
+    let effective_mode = headers
+        .get("x-gw-mode")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_mode_header)
+        .unwrap_or_else(|| state.config.routing.default_mode.clone());
+
+    let session_id = resolve_session_id(&headers, &identity, &payload);
+
+    // Enforce API key max_tokens cap if configured
+    let mut modified_payload = false;
+    if let Some(cap) = key_max_tokens_cap
+        && let Some(obj) = payload.as_object_mut()
+    {
+        let requested = obj
+            .get("max_tokens")
+            .or_else(|| obj.get("max_completion_tokens"))
+            .and_then(Value::as_u64);
+        if requested.is_none_or(|r| r > cap as u64) {
+            obj.insert("max_tokens".to_string(), json!(cap));
+            modified_payload = true;
+        }
+    }
+
+    // Tier 0 + Vault Anonymization (when mode is anonymize or hybrid)
+    let mut tier0_us: u64 = 0;
+    let mut vault_us: u64 = 0;
+    let mut redaction_summaries: Vec<RedactionSummary> = Vec::new();
+    let mut detected_kinds: Vec<EntityKind> = Vec::new();
+    let capture_trace = state.config.telemetry.inspect_local;
+    let mut original_prompt_preview = String::new();
+    let mut anonymized_prompt_preview = String::new();
+
+    if matches!(effective_mode, GatewayMode::Anonymize | GatewayMode::Hybrid) {
+        match anonymize_messages_payload(
+            &state,
+            &session_id,
+            &mut payload,
+            capture_trace,
+        ) {
+            Ok(outcome) => {
+                tier0_us = outcome.tier0_us;
+                vault_us = outcome.vault_us;
+                if !outcome.redactions.is_empty() {
+                    modified_payload = true;
+                }
+                redaction_summaries = outcome.redactions;
+                detected_kinds = outcome.detected_kinds;
+                original_prompt_preview = outcome.original_preview;
+                anonymized_prompt_preview = outcome.anonymized_preview;
+            }
+            Err(err) => {
+                // Fail-closed: never send plaintext if anonymization fails
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("anonymizer fail-closed error: {err}"),
+                );
+            }
+        }
+    } else if capture_trace {
+        let preview = extract_messages_preview(&payload);
+        original_prompt_preview = preview.clone();
+        anonymized_prompt_preview = preview;
+    }
+
+    // Resolve target upstream, applying Hybrid sovereign diversion when sensitive local_only entities appear
+    let (resolved_up_name, resolved_up_cfg) = state.config.resolve_upstream(&model);
+    let mut upstream_name = resolved_up_name.to_string();
+    let mut upstream_cfg = resolved_up_cfg;
+    let mut hybrid_diverted_reason: Option<String> = None;
+
+    if effective_mode == GatewayMode::Hybrid
+        && upstream_name != state.config.routing.local_upstream
+        && let Some(trigger_kind) = detected_kinds
+            .iter()
+            .find(|k| state.config.routing.local_only_entities.contains(k))
+        && let Some(local_cfg) = state.config.upstreams.get(&state.config.routing.local_upstream)
+    {
+        let prev_up = upstream_name.clone();
+        upstream_name = state.config.routing.local_upstream.clone();
+        upstream_cfg = local_cfg;
+        if let Some(local_model) = local_cfg.models.first()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("model".to_string(), json!(local_model));
+            modified_payload = true;
+        }
+        state.telemetry.record_hybrid_divert();
+        hybrid_diverted_reason = Some(format!(
+            "hybrid-divert: {:?} detected -> diverted {} -> {}",
+            trigger_kind, prev_up, upstream_name
+        ));
+    }
+
+    // Ensure stream_options.include_usage = true when streaming so TTFT/tok/s are exact
+    if stream && state.config.telemetry.inject_stream_usage
+        && let Some(obj) = payload.as_object_mut()
+    {
+        let so = obj.entry("stream_options").or_insert_with(|| json!({}));
+        if let Some(so_obj) = so.as_object_mut()
+            && !so_obj.contains_key("include_usage")
+        {
+            so_obj.insert("include_usage".to_string(), json!(true));
+            modified_payload = true;
+        }
+    }
+
+    let forward_body = if modified_payload {
+        match serde_json::to_vec(&payload) {
+            Ok(v) => Bytes::from(v),
+            Err(err) => {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to serialize request payload: {err}"),
+                );
+            }
+        }
+    } else {
+        body_bytes
+    };
+
+    let upstream_url = format!(
+        "{}/v1/chat/completions",
+        upstream_cfg.base_url.trim_end_matches('/')
+    );
+    let upstream_api_key = upstream_cfg.resolved_api_key();
+    let request_timeout = Duration::from_millis(upstream_cfg.request_timeout_ms);
+
+    let req_id = state.telemetry.next_request_id();
+    let overhead_us = ingress_start.elapsed().as_micros() as u64;
+    let redacted_count = redaction_summaries.len() as u32;
+
+    if let Some(reason) = hybrid_diverted_reason {
+        state
+            .telemetry
+            .push_event(EventLevel::Policy, Some(req_id), format!("#{req_id} {reason}"));
+    }
+
+    state.telemetry.start_request(
+        req_id,
+        &identity,
+        model.clone(),
+        upstream_name.clone(),
+        effective_mode.clone(),
+        priority,
+        stream,
+        overhead_us,
+        tier0_us,
+        vault_us,
+        redacted_count,
+    );
+
+    if capture_trace {
+        state.telemetry.record_trace_prompt(TraceDiffRecord {
+            request_id: req_id,
+            mode: effective_mode.clone(),
+            session_id: session_id.clone(),
+            tier0_us,
+            vault_us,
+            original_prompt: original_prompt_preview,
+            anonymized_prompt: anonymized_prompt_preview,
+            raw_llm_output: String::new(),
+            rehydrated_output: String::new(),
+            redactions: redaction_summaries.clone(),
+        });
+    }
+
+    // Off-hot-path Linux /proc peer enrichment (runs in parallel with Basalt prefill!)
+    if needs_async_peer_lookup {
+        let tel = Arc::clone(&state.telemetry);
+        let data_local = state.data_local_addr;
+        tokio::task::spawn_blocking(move || {
+            if let Some(peer) = resolve_local_tcp_peer(peer_addr, data_local) {
+                tel.enrich_local_peer(req_id, peer);
+            }
+        });
+    }
+
+    if !redaction_summaries.is_empty() {
+        let summary_str: Vec<String> = redaction_summaries
+            .iter()
+            .take(6)
+            .map(|r| format!("{} -> {}", r.kind, r.placeholder))
+            .collect();
+        state.telemetry.push_event(
+            EventLevel::Anon,
+            Some(req_id),
+            format!(
+                "#{req_id} {} entidad(es) anonimizadas (tier0={}μs, vault={}μs): {}",
+                redaction_summaries.len(),
+                tier0_us,
+                vault_us,
+                summary_str.join(" | ")
+            ),
+        );
+    }
+
+    state.telemetry.push_event(
+        EventLevel::Route,
+        Some(req_id),
+        format!(
+            "#{} {} ({}) -> {}:{} [mode:{:?} prio:{} stream:{}] (ovhd {} μs)",
+            req_id,
+            identity.display_actor(),
+            identity.display_address(),
+            upstream_name,
+            model,
+            effective_mode,
+            priority.as_str(),
+            stream,
+            overhead_us
+        ),
+    );
+
+    // Acquire concurrency slot from upstream priority scheduler
+    let scheduler = state
+        .schedulers
+        .get(&upstream_name)
+        .expect("scheduler exists for configured upstream");
+
+    let (permit, queue_wait_ms) = match scheduler.acquire(priority).await {
+        Ok(ok) => ok,
+        Err(err) => {
+            let code = match err {
+                SchedulerError::QueueFull(_) => StatusCode::TOO_MANY_REQUESTS,
+                SchedulerError::QueueTimeout(_) => StatusCode::GATEWAY_TIMEOUT,
+            };
+            state.telemetry.push_event(
+                EventLevel::Queue,
+                Some(req_id),
+                format!("#{req_id} rejected by scheduler: {err}"),
+            );
+            state.telemetry.finish_request(
+                req_id,
+                code.as_u16(),
+                RequestPhase::Rejected,
+                0,
+                0,
+                0,
+                0,
+                None,
+                ingress_start.elapsed().as_millis() as u64,
+                None,
+                None,
+                Some(err.to_string()),
+            );
+            return json_error(code, err.to_string());
+        }
+    };
+
+    if queue_wait_ms > 0 {
+        state.telemetry.push_event(
+            EventLevel::Queue,
+            Some(req_id),
+            format!(
+                "#{req_id} dequeued after {queue_wait_ms} ms (prio:{})",
+                priority.as_str()
+            ),
+        );
+    }
+
+    state.telemetry.mark_prefill(req_id, queue_wait_ms);
+    let upstream_start = Instant::now();
+
+    let mut req_builder = state
+        .http_client
+        .post(&upstream_url)
+        .timeout(request_timeout)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(forward_body);
+
+    if let Some(ref key) = upstream_api_key {
+        req_builder = req_builder.bearer_auth(key);
+    } else if let Some(auth_hdr) = headers.get(header::AUTHORIZATION) {
+        req_builder = req_builder.header(header::AUTHORIZATION, auth_hdr);
+    }
+
+    let upstream_resp = match req_builder.send().await {
+        Ok(resp) => resp,
+        Err(err) => {
+            drop(permit);
+            let msg = format!("upstream '{upstream_name}' unreachable: {err}");
+            state
+                .telemetry
+                .push_event(EventLevel::Error, Some(req_id), format!("#{req_id} {msg}"));
+            state.telemetry.finish_request(
+                req_id,
+                StatusCode::BAD_GATEWAY.as_u16(),
+                RequestPhase::Error,
+                0,
+                0,
+                0,
+                0,
+                None,
+                ingress_start.elapsed().as_millis() as u64,
+                None,
+                None,
+                Some(msg.clone()),
+            );
+            return json_error(StatusCode::BAD_GATEWAY, msg);
+        }
+    };
+
+    let status = StatusCode::from_u16(upstream_resp.status().as_u16())
+        .unwrap_or(StatusCode::BAD_GATEWAY);
+    let resp_content_type = upstream_resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .cloned()
+        .unwrap_or_else(|| HeaderValue::from_static("application/json"));
+
+    let rehydrate_pairs = if matches!(effective_mode, GatewayMode::Anonymize | GatewayMode::Hybrid)
+    {
+        state
+            .vault
+            .session_rehydration_pairs(&session_id)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let is_sse = stream
+        && status.is_success()
+        && resp_content_type
+            .to_str()
+            .is_ok_and(|ct| ct.contains("text/event-stream"));
+
+    if is_sse {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        let telemetry = Arc::clone(&state.telemetry);
+
+        tokio::spawn(async move {
+            let _permit_guard = permit;
+            let mut inspector = SseStreamInspector::default();
+            let mut rehydrator_pipe = SseRehydratorPipe::new(rehydrate_pairs, capture_trace);
+            let mut first_token_at: Option<Instant> = None;
+            let mut last_broadcast = Instant::now();
+            let mut byte_stream = upstream_resp.bytes_stream();
+            let mut stream_err: Option<String> = None;
+
+            while let Some(chunk_res) = byte_stream.next().await {
+                match chunk_res {
+                    Ok(chunk) => {
+                        inspector.feed(&chunk);
+                        if inspector.saw_first_token && first_token_at.is_none() {
+                            first_token_at = Some(Instant::now());
+                        }
+                        let out_chunk = if rehydrator_pipe.is_noop() {
+                            chunk
+                        } else {
+                            rehydrator_pipe.process_chunk(&chunk)
+                        };
+                        if !out_chunk.is_empty() && tx.send(Ok(out_chunk)).is_err() {
+                            break;
+                        }
+                        if last_broadcast.elapsed() >= Duration::from_millis(120) {
+                            last_broadcast = Instant::now();
+                            if let Some(ft) = first_token_at {
+                                let ttft_ms = ft.duration_since(upstream_start).as_millis() as u64;
+                                let (pt, ct, rt, ot) = inspector.effective_counts();
+                                let decode_secs = ft.elapsed().as_secs_f64();
+                                let tok_s = if decode_secs > 0.01 && ct > 1 {
+                                    Some((ct - 1) as f64 / decode_secs)
+                                } else {
+                                    None
+                                };
+                                telemetry.update_streaming_progress(
+                                    req_id,
+                                    ttft_ms,
+                                    pt,
+                                    ct,
+                                    rt,
+                                    ot,
+                                    tok_s,
+                                    ingress_start.elapsed().as_millis() as u64,
+                                );
+                                telemetry.broadcast_snapshot();
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        stream_err = Some(err.to_string());
+                        let _ = tx.send(Err(std::io::Error::other(err.to_string())));
+                        break;
+                    }
+                }
+            }
+
+            if !rehydrator_pipe.is_noop() {
+                let tail = rehydrator_pipe.finish();
+                if !tail.is_empty() {
+                    let _ = tx.send(Ok(tail));
+                }
+            }
+
+            if capture_trace {
+                telemetry.update_trace_response(
+                    req_id,
+                    std::mem::take(&mut rehydrator_pipe.raw_output_capture),
+                    std::mem::take(&mut rehydrator_pipe.rehydrated_output_capture),
+                );
+            }
+
+            inspector.finish();
+            let (pt, ct, rt, ot) = inspector.effective_counts();
+            let ttft_ms =
+                first_token_at.map(|ft| ft.duration_since(upstream_start).as_millis() as u64);
+            let (decode_tok_s, tpot_ms) = if let Some(ft) = first_token_at {
+                let decode_secs = ft.elapsed().as_secs_f64();
+                if decode_secs > 0.001 && ct > 1 {
+                    let tps = (ct - 1) as f64 / decode_secs;
+                    (Some(tps), Some(1000.0 / tps))
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+
+            let phase = if stream_err.is_some() {
+                RequestPhase::Error
+            } else {
+                RequestPhase::Completed
+            };
+            telemetry.finish_request(
+                req_id,
+                status.as_u16(),
+                phase,
+                pt,
+                ct,
+                rt,
+                ot,
+                ttft_ms,
+                ingress_start.elapsed().as_millis() as u64,
+                decode_tok_s,
+                tpot_ms,
+                stream_err,
+            );
+        });
+
+        let body = Body::from_stream(UnboundedReceiverStream::new(rx));
+        let mut resp = Response::new(body);
+        *resp.status_mut() = status;
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream"),
+        );
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        attach_aegis_headers(resp.headers_mut(), req_id, &session_id, redacted_count);
+        return resp;
+    }
+
+    // Non-streaming path (or error response)
+    let raw_resp_bytes = match upstream_resp.bytes().await {
+        Ok(b) => b,
+        Err(err) => {
+            drop(permit);
+            let msg = format!("failed reading upstream response: {err}");
+            state.telemetry.finish_request(
+                req_id,
+                StatusCode::BAD_GATEWAY.as_u16(),
+                RequestPhase::Error,
+                0,
+                0,
+                0,
+                0,
+                None,
+                ingress_start.elapsed().as_millis() as u64,
+                None,
+                None,
+                Some(msg.clone()),
+            );
+            return json_error(StatusCode::BAD_GATEWAY, msg);
+        }
+    };
+    drop(permit);
+
+    let (final_resp_bytes, raw_text, rehydrated_text) = if status.is_success()
+        && (!rehydrate_pairs.is_empty() || capture_trace)
+    {
+        rehydrate_non_stream_json(&raw_resp_bytes, &state, &session_id, !rehydrate_pairs.is_empty())
+    } else {
+        (raw_resp_bytes, String::new(), String::new())
+    };
+
+    if capture_trace {
+        state
+            .telemetry
+            .update_trace_response(req_id, raw_text, rehydrated_text);
+    }
+
+    let total_ms = ingress_start.elapsed().as_millis() as u64;
+    let upstream_secs = upstream_start.elapsed().as_secs_f64();
+    let (pt, ct, rt, ot) = extract_non_stream_usage(&final_resp_bytes);
+    let decode_tok_s = if status.is_success() && upstream_secs > 0.001 && ct > 0 {
+        Some(ct as f64 / upstream_secs)
+    } else {
+        None
+    };
+    let tpot_ms = decode_tok_s.map(|tps| 1000.0 / tps);
+
+    let phase = if status.is_success() {
+        RequestPhase::Completed
+    } else {
+        RequestPhase::Error
+    };
+    let err_msg = if status.is_success() {
+        None
+    } else {
+        Some(format!("upstream returned HTTP {}", status.as_u16()))
+    };
+
+    state.telemetry.finish_request(
+        req_id,
+        status.as_u16(),
+        phase,
+        pt,
+        ct,
+        rt,
+        ot,
+        Some(upstream_start.elapsed().as_millis() as u64),
+        total_ms,
+        decode_tok_s,
+        tpot_ms,
+        err_msg,
+    );
+
+    let mut resp = Response::new(Body::from(final_resp_bytes));
+    *resp.status_mut() = status;
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, resp_content_type);
+    attach_aegis_headers(resp.headers_mut(), req_id, &session_id, redacted_count);
+    resp
+}
+
+struct AnonymizeOutcome {
+    tier0_us: u64,
+    vault_us: u64,
+    redactions: Vec<RedactionSummary>,
+    detected_kinds: Vec<EntityKind>,
+    original_preview: String,
+    anonymized_preview: String,
+}
+
+fn anonymize_messages_payload(
+    state: &GatewayState,
+    session_id: &str,
+    payload: &mut Value,
+    capture_preview: bool,
+) -> anyhow::Result<AnonymizeOutcome> {
+    let mut tier0_us: u64 = 0;
+    let mut vault_us: u64 = 0;
+    let mut redactions = Vec::new();
+    let mut detected_kinds = Vec::new();
+    let mut orig_parts = Vec::new();
+    let mut anon_parts = Vec::new();
+
+    if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
+        for msg in messages.iter_mut() {
+            let role = msg
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user")
+                .to_string();
+
+            if let Some(content_val) = msg.get_mut("content") {
+                match content_val {
+                    Value::String(s) => {
+                        if capture_preview {
+                            orig_parts.push(format!("[{role}] {s}"));
+                        }
+                        let t0 = Instant::now();
+                        let (spans, cache_hit) = state.span_cache.scan_cached(&state.tier0, s);
+                        tier0_us += t0.elapsed().as_micros() as u64;
+                        state.telemetry.record_cache_lookup(cache_hit);
+
+                        if !spans.is_empty() {
+                            let tv = Instant::now();
+                            let (anon, recs) = state.vault.anonymize_text(session_id, s, &spans)?;
+                            vault_us += tv.elapsed().as_micros() as u64;
+                            for r in recs {
+                                detected_kinds.push(r.kind);
+                                redactions.push(RedactionSummary {
+                                    kind: format!("{:?}", r.kind),
+                                    placeholder: r.placeholder,
+                                    source: r.source,
+                                    original_len: r.original_len,
+                                });
+                            }
+                            *s = anon;
+                        }
+                        if capture_preview {
+                            anon_parts.push(format!("[{role}] {s}"));
+                        }
+                    }
+                    Value::Array(parts) => {
+                        for part in parts.iter_mut() {
+                            if part.get("type").and_then(Value::as_str) == Some("text")
+                                && let Some(Value::String(s)) = part.get_mut("text")
+                            {
+                                if capture_preview {
+                                    orig_parts.push(format!("[{role}] {s}"));
+                                }
+                                let t0 = Instant::now();
+                                let (spans, cache_hit) =
+                                    state.span_cache.scan_cached(&state.tier0, s);
+                                tier0_us += t0.elapsed().as_micros() as u64;
+                                state.telemetry.record_cache_lookup(cache_hit);
+
+                                if !spans.is_empty() {
+                                    let tv = Instant::now();
+                                    let (anon, recs) =
+                                        state.vault.anonymize_text(session_id, s, &spans)?;
+                                    vault_us += tv.elapsed().as_micros() as u64;
+                                    for r in recs {
+                                        detected_kinds.push(r.kind);
+                                        redactions.push(RedactionSummary {
+                                            kind: format!("{:?}", r.kind),
+                                            placeholder: r.placeholder,
+                                            source: r.source,
+                                            original_len: r.original_len,
+                                        });
+                                    }
+                                    *s = anon;
+                                }
+                                if capture_preview {
+                                    anon_parts.push(format!("[{role}] {s}"));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Ok(AnonymizeOutcome {
+        tier0_us,
+        vault_us,
+        redactions,
+        detected_kinds,
+        original_preview: truncate_preview(orig_parts.join("\n"), 16 * 1024),
+        anonymized_preview: truncate_preview(anon_parts.join("\n"), 16 * 1024),
+    })
+}
+
+fn extract_messages_preview(payload: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(messages) = payload.get("messages").and_then(Value::as_array) {
+        for msg in messages {
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+            if let Some(s) = msg.get("content").and_then(Value::as_str) {
+                parts.push(format!("[{role}] {s}"));
+            }
+        }
+    }
+    truncate_preview(parts.join("\n"), 16 * 1024)
+}
+
+fn truncate_preview(mut s: String, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.truncate(cut);
+    s.push_str("…");
+    s
+}
+
+fn rehydrate_non_stream_json(
+    raw_bytes: &[u8],
+    state: &GatewayState,
+    session_id: &str,
+    do_rehydrate: bool,
+) -> (Bytes, String, String) {
+    let Ok(mut val) = serde_json::from_slice::<Value>(raw_bytes) else {
+        return (Bytes::copy_from_slice(raw_bytes), String::new(), String::new());
+    };
+
+    let mut raw_capture = String::new();
+    let mut reh_capture = String::new();
+    let mut modified = false;
+
+    if let Some(choices) = val.get_mut("choices").and_then(Value::as_array_mut) {
+        for choice in choices {
+            if let Some(msg) = choice.get_mut("message").and_then(Value::as_object_mut) {
+                if let Some(Value::String(content)) = msg.get_mut("content") {
+                    raw_capture.push_str(content);
+                    if do_rehydrate
+                        && let Ok(restored) = state.vault.rehydrate_text(session_id, content)
+                    {
+                        if restored != *content {
+                            *content = restored;
+                            modified = true;
+                        }
+                    }
+                    reh_capture.push_str(content);
+                }
+                for key in ["reasoning_content", "reasoning"] {
+                    if do_rehydrate
+                        && let Some(Value::String(rc)) = msg.get_mut(key)
+                        && let Ok(restored) = state.vault.rehydrate_text(session_id, rc)
+                        && restored != *rc
+                    {
+                        *rc = restored;
+                        modified = true;
+                    }
+                }
+                if do_rehydrate
+                    && let Some(tcs) = msg.get_mut("tool_calls").and_then(Value::as_array_mut)
+                {
+                    for tc in tcs {
+                        if let Some(func) = tc.get_mut("function").and_then(Value::as_object_mut)
+                            && let Some(Value::String(args)) = func.get_mut("arguments")
+                            && let Ok(restored) = state.vault.rehydrate_text(session_id, args)
+                            && restored != *args
+                        {
+                            *args = restored;
+                            modified = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let bytes = if modified {
+        serde_json::to_vec(&val)
+            .map(Bytes::from)
+            .unwrap_or_else(|_| Bytes::copy_from_slice(raw_bytes))
+    } else {
+        Bytes::copy_from_slice(raw_bytes)
+    };
+    (bytes, raw_capture, reh_capture)
+}
+
+fn attach_aegis_headers(
+    headers: &mut HeaderMap,
+    req_id: u64,
+    session_id: &str,
+    redacted_count: u32,
+) {
+    if let Ok(v) = HeaderValue::from_str(&req_id.to_string()) {
+        headers.insert("x-aegis-request-id", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(session_id) {
+        headers.insert("x-aegis-session", v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&redacted_count.to_string()) {
+        headers.insert("x-aegis-redacted", v);
+    }
+}
+
+fn parse_mode_header(value: &str) -> Option<GatewayMode> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "passthrough" | "pass" | "off" => Some(GatewayMode::Passthrough),
+        "anonymize" | "anon" | "on" => Some(GatewayMode::Anonymize),
+        "hybrid" => Some(GatewayMode::Hybrid),
+        _ => None,
+    }
+}
+
+fn resolve_session_id(headers: &HeaderMap, identity: &ClientIdentity, payload: &Value) -> String {
+    if let Some(hdr) = headers
+        .get("x-gw-session")
+        .or_else(|| headers.get("x-aegis-session"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return hdr.to_string();
+    }
+
+    // Stable per-conversation fallback derived from client IP + first message content hash
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(identity.source_ip.to_string().as_bytes());
+    hasher.update(b":");
+    hasher.update(identity.user.as_bytes());
+    if let Some(first_msg) = payload
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+    {
+        if let Some(s) = first_msg.get("content").and_then(Value::as_str) {
+            let end = s.len().min(128);
+            hasher.update(&s.as_bytes()[..end]);
+        }
+    }
+    let hex = hasher.finalize().to_hex();
+    format!("auto-{}", &hex[..16])
+}
+
+fn extract_non_stream_usage(bytes: &[u8]) -> (u64, u64, u64, u64) {
+    let Ok(val) = serde_json::from_slice::<Value>(bytes) else {
+        return (0, 0, 0, 0);
+    };
+    let Some(usage) = val.get("usage").and_then(Value::as_object) else {
+        return (0, 0, 0, 0);
+    };
+    let pt = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
+    let ct = usage
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let rt = usage
+        .get("completion_tokens_details")
+        .and_then(|d| d.get("reasoning_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let ot = ct.saturating_sub(rt);
+    (pt, ct, rt, ot)
+}
+
+/// Zero-blocking identity resolution on the critical hot path (< 10 μs).
+/// Uses lock-free `DashMap` peer cache on loopback; returns `needs_async_peer_lookup = true`
+/// on cache miss so `/proc/<pid>/fd` scanning runs in background parallel to Basalt prefill.
+fn resolve_identity_fast(
+    state: &GatewayState,
+    peer_addr: SocketAddr,
+    headers: &HeaderMap,
+) -> Result<(ClientIdentity, bool, Priority, Option<u32>, Option<u32>), Response> {
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+
+    let is_trusted_proxy = state
+        .config
+        .server
+        .trusted_proxies
+        .contains(&peer_addr.ip());
+
+    let forwarded_ip = if is_trusted_proxy {
+        headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .and_then(|ip| ip.trim().parse::<IpAddr>().ok())
+    } else {
+        None
+    };
+
+    let mut needs_async_lookup = false;
+    let local_peer = if state.config.server.resolve_local_peer && peer_addr.ip().is_loopback() {
+        let cached = lookup_cached_local_peer(peer_addr, state.data_local_addr);
+        if cached.is_none() {
+            needs_async_lookup = true;
+        }
+        cached
+    } else {
+        None
+    };
+
+    // 1. Check API Key if Authorization: Bearer <token> is provided
+    let bearer_token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .map(str::trim);
+
+    if let Some(token) = bearer_token
+        && let Some(key_cfg) = state.config.find_auth_key(token)
+    {
+        return Ok((
+            ClientIdentity {
+                source_ip: peer_addr.ip(),
+                source_port: peer_addr.port(),
+                forwarded_ip,
+                user: key_cfg.user.clone(),
+                team: key_cfg.team.clone(),
+                role: key_cfg.role.clone(),
+                auth_source: AuthSource::ApiKey,
+                local_peer,
+                user_agent,
+            },
+            needs_async_lookup,
+            key_cfg.default_priority,
+            key_cfg.max_tokens_cap,
+            key_cfg.rpm_limit,
+        ));
+    }
+
+    if state.config.auth.require_auth {
+        return Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid API key".to_string(),
+        ));
+    }
+
+    // 2. Trusted SSO proxy header
+    if is_trusted_proxy
+        && let Some(hdr_user) = headers
+            .get("x-forwarded-user")
+            .or_else(|| headers.get("x-gw-user"))
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.trim().is_empty())
+    {
+        return Ok((
+            ClientIdentity {
+                source_ip: peer_addr.ip(),
+                source_port: peer_addr.port(),
+                forwarded_ip,
+                user: hdr_user.trim().to_string(),
+                team: None,
+                role: "sso".to_string(),
+                auth_source: AuthSource::TrustedHeader,
+                local_peer,
+                user_agent,
+            },
+            needs_async_lookup,
+            Priority::Normal,
+            None,
+            None,
+        ));
+    }
+
+    // 3. Cached Linux local peer attribution
+    if let Some(ref peer) = local_peer {
+        let user = peer
+            .username
+            .clone()
+            .unwrap_or_else(|| format!("uid:{}", peer.uid));
+        return Ok((
+            ClientIdentity {
+                source_ip: peer_addr.ip(),
+                source_port: peer_addr.port(),
+                forwarded_ip,
+                user,
+                team: None,
+                role: "local".to_string(),
+                auth_source: AuthSource::LocalProcUid,
+                local_peer,
+                user_agent,
+            },
+            false,
+            Priority::Normal,
+            None,
+            None,
+        ));
+    }
+
+    // 4. Fallback (will be patched asynchronously to local_proc_uid if loopback)
+    Ok((
+        ClientIdentity {
+            source_ip: peer_addr.ip(),
+            source_port: peer_addr.port(),
+            forwarded_ip,
+            user: format!("local@{}", forwarded_ip.unwrap_or(peer_addr.ip())),
+            team: None,
+            role: "local".to_string(),
+            auth_source: AuthSource::Anonymous,
+            local_peer: None,
+            user_agent,
+        },
+        needs_async_lookup,
+        Priority::Normal,
+        None,
+        None,
+    ))
+}
+
+fn json_error(status: StatusCode, message: String) -> Response {
+    let body = json!({
+        "error": {
+            "message": message,
+            "type": "aegis_gateway_error",
+            "code": status.as_u16()
+        }
+    });
+    (status, axum::Json(body)).into_response()
+}

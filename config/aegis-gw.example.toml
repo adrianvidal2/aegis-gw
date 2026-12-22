@@ -1,0 +1,108 @@
+# Configuración de ejemplo para aegis-gw (Fase 1: Completions + Control Plane + Basalt)
+# Copia este archivo a `aegis-gw.toml` y ajústalo a tus necesidades.
+
+[server]
+# Plano de Datos (API /v1/chat/completions, /v1/models, /healthz)
+data_bind = "127.0.0.1:8090"
+
+# Plano de Control (Consola Web /_ui, API /_admin/*, live feed de `aegis-gw top`, /metrics Prometheus)
+# Puerto alto fuera del rango efímero Linux (32768-60999) y aislado en loopback.
+admin_bind = "127.0.0.1:61890"
+
+# Hilos de Tokio recomendados para no competir con `--pool-workers 13` de Basalt en Core Ultra 7 255HX
+worker_threads = 2
+
+# Resolver automáticamente UID/username/PID/proceso en conexiones locales 127.0.0.1 (Linux /proc)
+resolve_local_peer = true
+
+# Proxies confiables desde los que aceptar X-Forwarded-For / X-Forwarded-User (vacío = ignorar cabeceras spoofeables)
+trusted_proxies = []
+
+[telemetry]
+# Registro auditable sin PII en claro (JSONL listo para Wazuh/OpenSearch). Vacío para desactivar escritura en disco.
+audit_jsonl_path = "aegis-audit.jsonl"
+
+# Número máximo de peticiones recientes guardadas en el ring buffer en memoria (para TUI y Web UI)
+recent_requests_capacity = 200
+
+# Número máximo de eventos de control/seguridad en memoria
+recent_events_capacity = 200
+
+# Incluir stream_options.include_usage=true automáticamente en streaming para métricas exactas
+inject_stream_usage = true
+
+# Guardar un buffer circular en RAM (borrado con zeroize) para el Inspector Diff Lado a Lado en /_ui
+inspect_local = true
+inspect_trace_capacity = 50
+
+[routing]
+# Upstream por defecto cuando el modelo no coincide con una regla específica
+default_upstream = "basalt-local"
+
+# Modo por defecto: "passthrough", "anonymize" o "hybrid"
+# (También se puede sobrescribir por petición con la cabecera `X-GW-Mode: anonymize|passthrough|hybrid`)
+default_mode = "passthrough"
+
+# Upstream soberano local al que desviar tráfico sensible en modo `hybrid`
+local_upstream = "basalt-local"
+
+# Entidades que fuerzan desvío automático a `local_upstream` cuando el destino era Cloud
+local_only_entities = ["secret_key", "private_ip"]
+
+[anonymizer]
+# Pseudonimización preservadora de formato para IPs privadas (198.51.100.x) y emails (user_N@anon.invalid)
+format_preserving_ips = true
+format_preserving_emails = true
+
+# TTL de sesiones cifradas en el Vault RAM (segundos). Al expirar se borran con zeroize.
+vault_ttl_secs = 1800
+
+# Sufijos de dominios internos corporativos a anonimizar
+internal_domains = [".local", ".corp", ".internal", ".lan"]
+
+# Diccionario opcional de clientes o proyectos confidenciales (Aho-Corasick SIMD)
+custom_terms = []
+
+# --- Upstreams ---
+[upstreams.basalt-local]
+base_url = "http://127.0.0.1:8080"
+# Alineado con `--max-running 2` de tu receta de Basalt
+max_in_flight = 2
+max_queue_depth = 32
+queue_timeout_ms = 60000
+request_timeout_ms = 600000
+models = ["qwen4"]
+# api_key = "local"
+
+# Ejemplo de segundo upstream (descomenta cuando quieras enrutamiento híbrido)
+# [upstreams.openai-cloud]
+# base_url = "https://api.openai.com"
+# max_in_flight = 16
+# max_queue_depth = 64
+# queue_timeout_ms = 15000
+# request_timeout_ms = 120000
+# api_key_env = "OPENAI_API_KEY"
+# models = ["gpt-4o", "gpt-4o-mini"]
+
+# --- Identidad por API Key (opcional) ---
+# Si `require_auth = false`, las peticiones locales sin API key se aceptan y se atribuyen por UID/proceso Linux.
+[auth]
+require_auth = false
+
+# [[auth.keys]]
+# key = "agw_dev_adrian"
+# user = "adrian"
+# team = "secops"
+# role = "admin"
+# default_priority = "high"
+# max_tokens_cap = 16384
+# rpm_limit = 120
+
+# [[auth.keys]]
+# key = "agw_batch_scanner"
+# user = "scanner-bot"
+# team = "automation"
+# role = "service"
+# default_priority = "low"
+# max_tokens_cap = 4096
+# rpm_limit = 30

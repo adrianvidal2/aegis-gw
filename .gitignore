@@ -1,0 +1,6 @@
+/target
+Cargo.lock
+*.jsonl
+*.log
+aegis-gw.toml
+.env
