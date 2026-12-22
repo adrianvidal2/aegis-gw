@@ -1,15 +1,26 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
-use aegis_core::Span;
+use aegis_core::{SemanticDetector, SemanticReport, Span};
 use aegis_tier0::Tier0Engine;
+use aegis_tier1::merge_tier0_and_tier1_spans;
+use anyhow::Result;
 use dashmap::DashMap;
 
-/// Zero-PII BLAKE3 span cache for multi-turn 128K conversations.
-/// Stores ONLY `(byte_start, byte_end, EntityKind)` spans keyed by BLAKE3 hash of message content —
-/// never stores plaintext PII. Skips redundant Tier 0 scans on unchanged conversation history.
+/// Zero-PII cached analysis output (only byte offsets, kinds, and calibrated risk scores).
+#[derive(Debug, Clone)]
+pub struct CachedAnalysis {
+    pub spans: Arc<Vec<Span>>,
+    pub injection_score: f32,
+    pub tool_poisoning_score: f32,
+}
+
+/// Zero-PII BLAKE3 span & semantic cache for multi-turn 128K conversations.
+/// Keyed by `blake3(model_version_hash || text)` — never stores plaintext PII, and automatically
+/// invalidates entries when the Tier-1 ONNX model is upgraded.
 pub struct SpanCache {
-    entries: DashMap<[u8; 32], Arc<Vec<Span>>>,
+    entries: DashMap<[u8; 32], CachedAnalysis>,
     max_entries: usize,
     hits: AtomicU64,
     misses: AtomicU64,
@@ -25,23 +36,100 @@ impl SpanCache {
         }
     }
 
+    fn cache_key(model_version_hash: &[u8; 32], text: &str) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(model_version_hash);
+        hasher.update(text.as_bytes());
+        *hasher.finalize().as_bytes()
+    }
+
     /// Scans `text` using `tier0` on cache miss, or returns cached spans in ~1 μs on cache hit.
     /// Returns `(spans, was_cache_hit)`.
     pub fn scan_cached(&self, tier0: &Tier0Engine, text: &str) -> (Arc<Vec<Span>>, bool) {
-        let key = *blake3::hash(text.as_bytes()).as_bytes();
+        let key = Self::cache_key(&[0u8; 32], text);
         if let Some(hit) = self.entries.get(&key) {
             self.hits.fetch_add(1, Ordering::Relaxed);
-            return (Arc::clone(hit.value()), true);
+            return (Arc::clone(&hit.value().spans), true);
         }
 
         self.misses.fetch_add(1, Ordering::Relaxed);
         let spans = Arc::new(tier0.scan(text));
+        self.insert_bounded(
+            key,
+            CachedAnalysis {
+                spans: Arc::clone(&spans),
+                injection_score: 0.0,
+                tool_poisoning_score: 0.0,
+            },
+        );
+        (spans, false)
+    }
+
+    /// Runs Tier-0 + Tier-1 (when `semantic.is_active()`) with BLAKE3 model-versioned caching.
+    /// Guarantees Tier-0 deterministic spans always take precedence over Tier-1 spans.
+    /// Returns `(analysis, was_cache_hit, tier0_us, tier1_us)`.
+    pub async fn analyze_cached(
+        &self,
+        tier0: &Tier0Engine,
+        semantic: &dyn SemanticDetector,
+        text: &str,
+        fail_closed_on_error: bool,
+    ) -> Result<(CachedAnalysis, bool, u64, u64)> {
+        let model_hash = semantic.model_version_hash();
+        let key = Self::cache_key(&model_hash, text);
+        if let Some(hit) = self.entries.get(&key) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Ok((hit.value().clone(), true, 0, 0));
+        }
+
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        let t0 = Instant::now();
+        let t0_spans = tier0.scan(text);
+        let tier0_us = t0.elapsed().as_micros() as u64;
+
+        let mut tier1_us = 0u64;
+        let mut final_spans = t0_spans;
+        let mut injection_score = 0.0f32;
+        let mut tool_poisoning_score = 0.0f32;
+
+        if semantic.is_active() {
+            match semantic.analyze(text, &final_spans).await {
+                Ok(SemanticReport {
+                    spans: t1_spans,
+                    injection_score: inj,
+                    tool_poisoning_score: pois,
+                    inference_us,
+                }) => {
+                    tier1_us = inference_us;
+                    injection_score = inj;
+                    tool_poisoning_score = pois;
+                    if !t1_spans.is_empty() {
+                        final_spans = merge_tier0_and_tier1_spans(text, &final_spans, t1_spans);
+                    }
+                }
+                Err(err) => {
+                    if fail_closed_on_error {
+                        return Err(err);
+                    }
+                    tracing::warn!("Tier-1 semantic inference failed (fail-open): {err}");
+                }
+            }
+        }
+
+        let analysis = CachedAnalysis {
+            spans: Arc::new(final_spans),
+            injection_score,
+            tool_poisoning_score,
+        };
+        self.insert_bounded(key, analysis.clone());
+        Ok((analysis, false, tier0_us, tier1_us))
+    }
+
+    fn insert_bounded(&self, key: [u8; 32], value: CachedAnalysis) {
         if self.entries.len() >= self.max_entries {
-            // Simple bounded eviction to keep RAM flat (< 2 MiB)
             self.entries.clear();
         }
-        self.entries.insert(key, Arc::clone(&spans));
-        (spans, false)
+        self.entries.insert(key, value);
     }
 
     pub fn stats(&self) -> (u64, u64) {

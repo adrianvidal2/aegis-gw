@@ -251,6 +251,7 @@ fn generate_placeholder(
         EntityKind::Person => format!("<PERSON_{idx}>"),
         EntityKind::Organization => format!("<ORG_{idx}>"),
         EntityKind::Location => format!("<LOC_{idx}>"),
+        EntityKind::HealthData => format!("<HEALTH_{idx}>"),
         EntityKind::Custom => format!("<TERM_{idx}>"),
     }
 }

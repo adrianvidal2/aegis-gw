@@ -40,6 +40,8 @@ pub struct AegisConfig {
     #[serde(default)]
     pub anonymizer: AnonymizerConfig,
     #[serde(default)]
+    pub semantic: SemanticConfig,
+    #[serde(default)]
     pub vault: VaultSecretsConfig,
     #[serde(default)]
     pub policy: PolicyConfig,
@@ -49,6 +51,86 @@ pub struct AegisConfig {
     pub upstreams: BTreeMap<String, UpstreamConfig>,
     #[serde(default)]
     pub auth: AuthConfig,
+}
+
+/// Tier-1 local neural semantic detector configuration (ONNX INT8 via `ort`, 0 MiB VRAM by default).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemanticConfig {
+    /// Disabled by default until a trained ONNX model is configured.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Path to `aegis-encoder-v1` ONNX model file.
+    #[serde(default = "default_semantic_model_path")]
+    pub model_path: String,
+    /// Path to HuggingFace `tokenizer.json`.
+    #[serde(default = "default_semantic_tokenizer_path")]
+    pub tokenizer_path: String,
+    /// Optional companion `aegis_model_meta.json` (temperature scaling & label config).
+    #[serde(default)]
+    pub meta_path: Option<String>,
+    /// Execution provider: `"cpu"` (0 MiB VRAM, recommended alongside Basalt).
+    #[serde(default = "default_semantic_ep")]
+    pub execution_provider: String,
+    /// Intra-op CPU threads strictly bounded so Basalt workers on CPU are never starved.
+    #[serde(default = "default_semantic_threads")]
+    pub intra_op_threads: usize,
+    /// Max concurrent ONNX inferences (prevents CPU oversubscription under bursts).
+    #[serde(default = "default_semantic_concurrency")]
+    pub max_concurrent_inferences: usize,
+    /// Hard anti-DoS cap on sliding windows per payload.
+    #[serde(default = "default_semantic_max_windows")]
+    pub max_windows_per_request: usize,
+    /// Minimum softmax confidence to emit a Tier-1 NER entity span.
+    #[serde(default = "default_ner_threshold")]
+    pub ner_confidence_threshold: f32,
+    /// Fail-closed if Tier-1 inference fails on a request when enabled.
+    #[serde(default = "default_true")]
+    pub fail_closed_on_error: bool,
+}
+
+fn default_semantic_model_path() -> String {
+    "models/aegis-encoder-v1-int8.onnx".to_string()
+}
+
+fn default_semantic_tokenizer_path() -> String {
+    "models/tokenizer.json".to_string()
+}
+
+fn default_semantic_ep() -> String {
+    "cpu".to_string()
+}
+
+fn default_semantic_threads() -> usize {
+    3
+}
+
+fn default_semantic_concurrency() -> usize {
+    2
+}
+
+fn default_semantic_max_windows() -> usize {
+    16
+}
+
+fn default_ner_threshold() -> f32 {
+    0.78
+}
+
+impl Default for SemanticConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model_path: default_semantic_model_path(),
+            tokenizer_path: default_semantic_tokenizer_path(),
+            meta_path: None,
+            execution_provider: default_semantic_ep(),
+            intra_op_threads: default_semantic_threads(),
+            max_concurrent_inferences: default_semantic_concurrency(),
+            max_windows_per_request: default_semantic_max_windows(),
+            ner_confidence_threshold: default_ner_threshold(),
+            fail_closed_on_error: true,
+        }
+    }
 }
 
 /// Zero-Exposure managed secret broker configuration.
@@ -524,6 +606,7 @@ impl Default for AegisConfig {
             telemetry: TelemetryConfig::default(),
             routing: RoutingConfig::default(),
             anonymizer: AnonymizerConfig::default(),
+            semantic: SemanticConfig::default(),
             vault: VaultSecretsConfig::default(),
             policy: PolicyConfig::default(),
             mcp: McpConfig::default(),

@@ -258,12 +258,16 @@ pub async fn handle_mcp_http(
     // 3. Server -> Client MCP Firewall inspection (Poisoning quarantine, Rug-Pull, Sampling block, Secret scrub, PII anon)
     let (final_bytes, redacted_count, blocked_reverse) =
         if let Ok(mut resp_json) = serde_json::from_slice::<Value>(&raw_resp) {
-            match state.mcp.inspect_server_message(
-                &server_id,
-                &session_id,
-                &mut resp_json,
-                Some(method.as_str()),
-            ) {
+            match state
+                .mcp
+                .inspect_server_message_async(
+                    &server_id,
+                    &session_id,
+                    &mut resp_json,
+                    Some(method.as_str()),
+                )
+                .await
+            {
                 McpServerOutcome::Forward {
                     events,
                     redacted_entities,

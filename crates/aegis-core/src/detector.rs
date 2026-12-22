@@ -18,6 +18,7 @@ pub enum EntityKind {
     Person,
     Organization,
     Location,
+    HealthData,
     Custom,
 }
 
@@ -38,10 +39,20 @@ pub struct SemanticReport {
     pub inference_us: u64,
 }
 
-/// Extension boundary reserved for Phase 5 (local CPU INT8 mmBERT/EuroBERT via `ort`).
+/// Extension boundary for Tier-1 local neural semantic detection (NER + XPIA + Tool Poisoning).
 #[async_trait]
 pub trait SemanticDetector: Send + Sync {
     async fn analyze(&self, text: &str, existing_spans: &[Span]) -> Result<SemanticReport>;
+
+    /// Returns true if a real semantic model is loaded and active (false for no-op).
+    fn is_active(&self) -> bool {
+        false
+    }
+
+    /// Stable BLAKE3 fingerprint of model weights/metadata used to version the zero-PII span cache.
+    fn model_version_hash(&self) -> [u8; 32] {
+        [0u8; 32]
+    }
 }
 
 #[derive(Debug, Default)]

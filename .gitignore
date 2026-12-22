@@ -4,3 +4,8 @@ Cargo.lock
 *.log
 aegis-gw.toml
 .env
+training/.venv/
+training/checkpoints/
+training/data/
+training/__pycache__/
+models/

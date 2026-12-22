@@ -152,7 +152,8 @@ pub fn confidentiality_for_entity(kind: EntityKind) -> ConfidentialityLevel {
         | EntityKind::CifEs
         | EntityKind::NussEs
         | EntityKind::Iban
-        | EntityKind::CreditCard => ConfidentialityLevel::Confidential,
+        | EntityKind::CreditCard
+        | EntityKind::HealthData => ConfidentialityLevel::Confidential,
         EntityKind::Email
         | EntityKind::Phone
         | EntityKind::PrivateIp

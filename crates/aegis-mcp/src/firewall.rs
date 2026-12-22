@@ -2,7 +2,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aegis_core::{
-    EntityKind, IntegrityLevel, McpConfig, McpServerConfig, PolicyDecision,
+    EntityKind, IntegrityLevel, McpConfig, McpServerConfig, NoopSemanticDetector, PolicyDecision,
+    SemanticDetector,
 };
 use aegis_policy::{HitlOutcome, HitlQueue, PolicyEngine};
 use aegis_tier0::Tier0Engine;
@@ -70,6 +71,7 @@ pub enum McpServerOutcome {
 pub struct McpFirewall {
     config: McpConfig,
     tier0: Arc<Tier0Engine>,
+    semantic: Arc<dyn SemanticDetector>,
     vault: Arc<VaultStore>,
     secrets: Arc<SecretBroker>,
     policy: Arc<PolicyEngine>,
@@ -87,11 +89,32 @@ impl McpFirewall {
         policy: Arc<PolicyEngine>,
         hitl: Arc<HitlQueue>,
     ) -> Result<Self> {
+        Self::with_semantic(
+            config,
+            tier0,
+            Arc::new(NoopSemanticDetector),
+            vault,
+            secrets,
+            policy,
+            hitl,
+        )
+    }
+
+    pub fn with_semantic(
+        config: McpConfig,
+        tier0: Arc<Tier0Engine>,
+        semantic: Arc<dyn SemanticDetector>,
+        vault: Arc<VaultStore>,
+        secrets: Arc<SecretBroker>,
+        policy: Arc<PolicyEngine>,
+        hitl: Arc<HitlQueue>,
+    ) -> Result<Self> {
         let poisoning = PoisoningInspector::new(config.max_tool_description_bytes)?;
         let pins = ToolPinRegistry::new(config.pins_file.as_ref().map(PathBuf::from));
         Ok(Self {
             config,
             tier0,
+            semantic,
             vault,
             secrets,
             policy,
@@ -381,6 +404,120 @@ impl McpFirewall {
             events,
             injected_secrets,
         }
+    }
+
+    /// Async server-message inspector combining deterministic checks with Tier-1 neural
+    /// ONNX `tool_poisoning_score`, `injection_score`, and semantic NER when enabled.
+    pub async fn inspect_server_message_async(
+        &self,
+        server_id: &str,
+        session_id: &str,
+        msg: &mut Value,
+        request_method: Option<&str>,
+    ) -> McpServerOutcome {
+        let mut out = self.inspect_server_message(server_id, session_id, msg, request_method);
+        if !self.semantic.is_active() {
+            return out;
+        }
+
+        if let McpServerOutcome::Forward {
+            ref mut events,
+            ref mut redacted_entities,
+            ref mut quarantined_tools,
+        } = out
+        {
+            let pois_threshold = self.policy.config().tool_poisoning_block_threshold;
+            let inj_threshold = self.policy.config().injection_block_threshold;
+
+            // Neural Tier-1 Tool Poisoning scan over surviving `tools/list` items
+            if let Some(tools) = msg
+                .get_mut("result")
+                .and_then(|r| r.get_mut("tools"))
+                .and_then(Value::as_array_mut)
+            {
+                let mut clean = Vec::with_capacity(tools.len());
+                for tool in tools.drain(..) {
+                    let name = tool
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let tool_text = tool.to_string();
+                    match self.semantic.analyze(&tool_text, &[]).await {
+                        Ok(rep)
+                            if rep.tool_poisoning_score >= pois_threshold
+                                || rep.injection_score >= inj_threshold =>
+                        {
+                            *quarantined_tools += 1;
+                            let msg_txt = format!(
+                                "Tier-1 neural quarantine (poisoning={:.2}, injection={:.2})",
+                                rep.tool_poisoning_score, rep.injection_score
+                            );
+                            self.pins.quarantine(server_id, &name, msg_txt.clone());
+                            events.push(McpSecurityEvent {
+                                server_id: server_id.to_string(),
+                                tool_name: Some(name),
+                                rule: "tier1:mcp_tool_poisoning".to_string(),
+                                severity: "critical".to_string(),
+                                message: msg_txt,
+                            });
+                        }
+                        _ => clean.push(tool),
+                    }
+                }
+                *tools = clean;
+            }
+
+            // Neural Tier-1 NER + XPIA scan over `tools/call` text blocks
+            if let Some(content) = msg
+                .get_mut("result")
+                .and_then(|r| r.get_mut("content"))
+                .and_then(Value::as_array_mut)
+            {
+                for block in content.iter_mut() {
+                    if block.get("type").and_then(Value::as_str) == Some("text")
+                        && let Some(Value::String(text)) = block.get_mut("text")
+                        && let Ok(rep) = self.semantic.analyze(text, &[]).await
+                    {
+                        if rep.injection_score >= inj_threshold {
+                            events.push(McpSecurityEvent {
+                                server_id: server_id.to_string(),
+                                tool_name: None,
+                                rule: "tier1:mcp_response_xpia".to_string(),
+                                severity: "critical".to_string(),
+                                message: format!(
+                                    "Tier-1 detected indirect prompt injection in MCP output (score={:.2})",
+                                    rep.injection_score
+                                ),
+                            });
+                            *text = format!(
+                                "[AEGIS BLOCKED: tier1:mcp_response_xpia score={:.2}]",
+                                rep.injection_score
+                            );
+                        } else if self.config.anonymize_tool_responses && !rep.spans.is_empty() {
+                            let kinds: Vec<EntityKind> =
+                                rep.spans.iter().map(|s| s.kind).collect();
+                            let _ = self.policy.evaluate_ingress(
+                                session_id,
+                                "tool",
+                                Some(server_id),
+                                text,
+                                &kinds,
+                                Some(&rep),
+                            );
+                            if let Ok((anon, recs)) =
+                                self.vault.anonymize_text(session_id, text, &rep.spans)
+                            {
+                                *redacted_entities += recs.len() as u32;
+                                *text = anon;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        out
     }
 
     /// Inspects a server -> client JSON-RPC 2.0 message:

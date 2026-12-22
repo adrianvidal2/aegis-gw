@@ -10,6 +10,7 @@ aegis-mcp.workspace = true
 aegis-policy.workspace = true
 aegis-telemetry.workspace = true
 aegis-tier0.workspace = true
+aegis-tier1.workspace = true
 aegis-vault.workspace = true
 anyhow.workspace = true
 axum.workspace = true

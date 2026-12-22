@@ -5,7 +5,8 @@ pub mod policy;
 
 pub use config::{
     AegisConfig, AnonymizerConfig, AuthKeyConfig, GatewayMode, ManagedSecretConfig, McpConfig,
-    McpServerConfig, PolicyConfig, ServerProfile, UpstreamConfig, VaultSecretsConfig,
+    McpServerConfig, PolicyConfig, SemanticConfig, ServerProfile, UpstreamConfig,
+    VaultSecretsConfig,
 };
 pub use detector::{EntityKind, NoopSemanticDetector, SemanticDetector, SemanticReport, Span};
 pub use identity::{AuthSource, ClientIdentity, LocalPeerInfo, Priority};

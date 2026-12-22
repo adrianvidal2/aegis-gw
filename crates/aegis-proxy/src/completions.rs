@@ -2,7 +2,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aegis_core::{AuthSource, ClientIdentity, EntityKind, GatewayMode, PolicyDecision, Priority};
+use aegis_core::{
+    AuthSource, ClientIdentity, EntityKind, GatewayMode, PolicyDecision, Priority, SemanticReport,
+};
 use aegis_telemetry::{
     EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord, lookup_cached_local_peer,
     resolve_local_tcp_peer,
@@ -124,7 +126,9 @@ pub async fn handle_chat_completions(
             &session_id,
             &mut payload,
             capture_trace,
-        ) {
+        )
+        .await
+        {
             Ok(outcome) => {
                 tier0_us = outcome.tier0_us;
                 vault_us = outcome.vault_us;
@@ -160,20 +164,29 @@ pub async fn handle_chat_completions(
             }
         }
     } else {
-        if let Some(block) = evaluate_passthrough_ingress(&state, &session_id, &payload) {
-            return reject_ingress_policy(
-                &state,
-                &identity,
-                &model,
-                effective_mode,
-                priority,
-                stream,
-                ingress_start,
-                0,
-                0,
-                0,
-                block,
-            );
+        match evaluate_passthrough_ingress(&state, &session_id, &payload).await {
+            Ok(Some(block)) => {
+                return reject_ingress_policy(
+                    &state,
+                    &identity,
+                    &model,
+                    effective_mode,
+                    priority,
+                    stream,
+                    ingress_start,
+                    0,
+                    0,
+                    0,
+                    block,
+                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("semantic detector fail-closed error: {err}"),
+                );
+            }
         }
         if capture_trace {
             let preview = extract_messages_preview(&payload);
@@ -741,7 +754,7 @@ struct AnonymizeOutcome {
     policy_block: Option<(String, String, String)>,
 }
 
-fn anonymize_messages_payload(
+async fn anonymize_messages_payload(
     state: &GatewayState,
     session_id: &str,
     payload: &mut Value,
@@ -754,6 +767,7 @@ fn anonymize_messages_payload(
     let mut orig_parts = Vec::new();
     let mut anon_parts = Vec::new();
     let mut policy_block: Option<(String, String, String)> = None;
+    let fail_closed = state.config.semantic.fail_closed_on_error;
 
     if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
         for msg in messages.iter_mut() {
@@ -773,19 +787,37 @@ fn anonymize_messages_payload(
                         if capture_preview {
                             orig_parts.push(format!("[{role}] {s}"));
                         }
-                        let t0 = Instant::now();
-                        let (spans, cache_hit) = state.span_cache.scan_cached(&state.tier0, s);
-                        tier0_us += t0.elapsed().as_micros() as u64;
+                        let (analysis, cache_hit, t0_u, t1_u) = state
+                            .span_cache
+                            .analyze_cached(
+                                &state.tier0,
+                                state.semantic.as_ref(),
+                                s,
+                                fail_closed,
+                            )
+                            .await?;
+                        tier0_us += t0_u + t1_u;
                         state.telemetry.record_cache_lookup(cache_hit);
 
-                        let msg_kinds: Vec<EntityKind> = spans.iter().map(|sp| sp.kind).collect();
+                        let msg_kinds: Vec<EntityKind> =
+                            analysis.spans.iter().map(|sp| sp.kind).collect();
+                        let sem_rep = SemanticReport {
+                            spans: Vec::new(),
+                            injection_score: analysis.injection_score,
+                            tool_poisoning_score: analysis.tool_poisoning_score,
+                            inference_us: t1_u,
+                        };
                         let verdict = state.policy.evaluate_ingress(
                             session_id,
                             &role,
                             tool_name.as_deref(),
                             s,
                             &msg_kinds,
-                            None,
+                            if state.semantic.is_active() {
+                                Some(&sem_rep)
+                            } else {
+                                None
+                            },
                         );
                         if verdict.decision.is_blocking() && policy_block.is_none() {
                             policy_block = Some((
@@ -795,9 +827,10 @@ fn anonymize_messages_payload(
                             ));
                         }
 
-                        if !spans.is_empty() {
+                        if !analysis.spans.is_empty() {
                             let tv = Instant::now();
-                            let (anon, recs) = state.vault.anonymize_text(session_id, s, &spans)?;
+                            let (anon, recs) =
+                                state.vault.anonymize_text(session_id, s, &analysis.spans)?;
                             vault_us += tv.elapsed().as_micros() as u64;
                             for r in recs {
                                 detected_kinds.push(r.kind);
@@ -822,21 +855,37 @@ fn anonymize_messages_payload(
                                 if capture_preview {
                                     orig_parts.push(format!("[{role}] {s}"));
                                 }
-                                let t0 = Instant::now();
-                                let (spans, cache_hit) =
-                                    state.span_cache.scan_cached(&state.tier0, s);
-                                tier0_us += t0.elapsed().as_micros() as u64;
+                                let (analysis, cache_hit, t0_u, t1_u) = state
+                                    .span_cache
+                                    .analyze_cached(
+                                        &state.tier0,
+                                        state.semantic.as_ref(),
+                                        s,
+                                        fail_closed,
+                                    )
+                                    .await?;
+                                tier0_us += t0_u + t1_u;
                                 state.telemetry.record_cache_lookup(cache_hit);
 
                                 let msg_kinds: Vec<EntityKind> =
-                                    spans.iter().map(|sp| sp.kind).collect();
+                                    analysis.spans.iter().map(|sp| sp.kind).collect();
+                                let sem_rep = SemanticReport {
+                                    spans: Vec::new(),
+                                    injection_score: analysis.injection_score,
+                                    tool_poisoning_score: analysis.tool_poisoning_score,
+                                    inference_us: t1_u,
+                                };
                                 let verdict = state.policy.evaluate_ingress(
                                     session_id,
                                     &role,
                                     tool_name.as_deref(),
                                     s,
                                     &msg_kinds,
-                                    None,
+                                    if state.semantic.is_active() {
+                                        Some(&sem_rep)
+                                    } else {
+                                        None
+                                    },
                                 );
                                 if verdict.decision.is_blocking() && policy_block.is_none() {
                                     policy_block = Some((
@@ -846,10 +895,13 @@ fn anonymize_messages_payload(
                                     ));
                                 }
 
-                                if !spans.is_empty() {
+                                if !analysis.spans.is_empty() {
                                     let tv = Instant::now();
-                                    let (anon, recs) =
-                                        state.vault.anonymize_text(session_id, s, &spans)?;
+                                    let (anon, recs) = state.vault.anonymize_text(
+                                        session_id,
+                                        s,
+                                        &analysis.spans,
+                                    )?;
                                     vault_us += tv.elapsed().as_micros() as u64;
                                     for r in recs {
                                         detected_kinds.push(r.kind);
@@ -924,57 +976,91 @@ fn anonymize_messages_payload(
     })
 }
 
-fn evaluate_passthrough_ingress(
+async fn evaluate_passthrough_ingress(
     state: &GatewayState,
     session_id: &str,
     payload: &Value,
-) -> Option<(String, String, String)> {
-    let messages = payload.get("messages").and_then(Value::as_array)?;
+) -> anyhow::Result<Option<(String, String, String)>> {
+    let Some(messages) = payload.get("messages").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let fail_closed = state.config.semantic.fail_closed_on_error;
     for msg in messages {
         let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
         let tool_name = msg.get("name").and_then(Value::as_str);
         if let Some(s) = msg.get("content").and_then(Value::as_str) {
-            let (spans, cache_hit) = state.span_cache.scan_cached(&state.tier0, s);
+            let (analysis, cache_hit, _, t1_u) = state
+                .span_cache
+                .analyze_cached(&state.tier0, state.semantic.as_ref(), s, fail_closed)
+                .await?;
             state.telemetry.record_cache_lookup(cache_hit);
-            let kinds: Vec<EntityKind> = spans.iter().map(|sp| sp.kind).collect();
-            let v = state
-                .policy
-                .evaluate_ingress(session_id, role, tool_name, s, &kinds, None);
+            let kinds: Vec<EntityKind> = analysis.spans.iter().map(|sp| sp.kind).collect();
+            let sem_rep = SemanticReport {
+                spans: Vec::new(),
+                injection_score: analysis.injection_score,
+                tool_poisoning_score: analysis.tool_poisoning_score,
+                inference_us: t1_u,
+            };
+            let v = state.policy.evaluate_ingress(
+                session_id,
+                role,
+                tool_name,
+                s,
+                &kinds,
+                if state.semantic.is_active() {
+                    Some(&sem_rep)
+                } else {
+                    None
+                },
+            );
             if v.decision.is_blocking() {
-                return Some((
+                return Ok(Some((
                     v.decision.label().to_string(),
                     v.decision.rule().unwrap_or("policy").to_string(),
                     v.decision.reason().unwrap_or("blocked").to_string(),
-                ));
+                )));
             }
         } else if let Some(parts) = msg.get("content").and_then(Value::as_array) {
             for part in parts {
                 if part.get("type").and_then(Value::as_str) == Some("text")
                     && let Some(s) = part.get("text").and_then(Value::as_str)
                 {
-                    let (spans, cache_hit) = state.span_cache.scan_cached(&state.tier0, s);
+                    let (analysis, cache_hit, _, t1_u) = state
+                        .span_cache
+                        .analyze_cached(&state.tier0, state.semantic.as_ref(), s, fail_closed)
+                        .await?;
                     state.telemetry.record_cache_lookup(cache_hit);
-                    let kinds: Vec<EntityKind> = spans.iter().map(|sp| sp.kind).collect();
+                    let kinds: Vec<EntityKind> = analysis.spans.iter().map(|sp| sp.kind).collect();
+                    let sem_rep = SemanticReport {
+                        spans: Vec::new(),
+                        injection_score: analysis.injection_score,
+                        tool_poisoning_score: analysis.tool_poisoning_score,
+                        inference_us: t1_u,
+                    };
                     let v = state.policy.evaluate_ingress(
                         session_id,
                         role,
                         tool_name,
                         s,
                         &kinds,
-                        None,
+                        if state.semantic.is_active() {
+                            Some(&sem_rep)
+                        } else {
+                            None
+                        },
                     );
                     if v.decision.is_blocking() {
-                        return Some((
+                        return Ok(Some((
                             v.decision.label().to_string(),
                             v.decision.rule().unwrap_or("policy").to_string(),
                             v.decision.reason().unwrap_or("blocked").to_string(),
-                        ));
+                        )));
                     }
                 }
             }
         }
     }
-    None
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)]

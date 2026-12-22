@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aegis_core::{EntityKind, GatewayMode, Priority};
+use aegis_core::{EntityKind, GatewayMode, Priority, SemanticReport};
 use aegis_telemetry::{
     EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord, resolve_local_tcp_peer,
 };
@@ -139,7 +139,9 @@ pub async fn handle_anthropic_messages(
                     &mut anon_parts,
                     &mut policy_block,
                     &mut modified_payload,
-                ) {
+                )
+                .await
+                {
                     return json_error(
                         StatusCode::SERVICE_UNAVAILABLE,
                         format!("anonymizer fail-closed error: {err}"),
@@ -167,6 +169,7 @@ pub async fn handle_anthropic_messages(
                             &mut policy_block,
                             &mut modified_payload,
                         )
+                        .await
                     {
                         return json_error(
                             StatusCode::SERVICE_UNAVAILABLE,
@@ -206,7 +209,9 @@ pub async fn handle_anthropic_messages(
                             &mut anon_parts,
                             &mut policy_block,
                             &mut modified_payload,
-                        ) {
+                        )
+                        .await
+                        {
                             return json_error(
                                 StatusCode::SERVICE_UNAVAILABLE,
                                 format!("anonymizer fail-closed error: {err}"),
@@ -240,6 +245,7 @@ pub async fn handle_anthropic_messages(
                                             &mut policy_block,
                                             &mut modified_payload,
                                         )
+                                        .await
                                     {
                                         return json_error(
                                             StatusCode::SERVICE_UNAVAILABLE,
@@ -271,7 +277,9 @@ pub async fn handle_anthropic_messages(
                                                     &mut anon_parts,
                                                     &mut policy_block,
                                                     &mut modified_payload,
-                                                ) {
+                                                )
+                                                .await
+                                                {
                                                     return json_error(
                                                         StatusCode::SERVICE_UNAVAILABLE,
                                                         format!(
@@ -303,6 +311,7 @@ pub async fn handle_anthropic_messages(
                                                             &mut policy_block,
                                                             &mut modified_payload,
                                                         )
+                                                        .await
                                                     {
                                                         return json_error(
                                                             StatusCode::SERVICE_UNAVAILABLE,
@@ -779,7 +788,7 @@ pub async fn handle_anthropic_messages(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn process_text_field(
+async fn process_text_field(
     state: &GatewayState,
     session_id: &str,
     role: &str,
@@ -799,16 +808,37 @@ fn process_text_field(
     if capture_trace {
         orig_parts.push(format!("[{role}] {s}"));
     }
-    let t0 = Instant::now();
-    let (spans, cache_hit) = state.span_cache.scan_cached(&state.tier0, s);
-    *tier0_us += t0.elapsed().as_micros() as u64;
+    let (analysis, cache_hit, t0_u, t1_u) = state
+        .span_cache
+        .analyze_cached(
+            &state.tier0,
+            state.semantic.as_ref(),
+            s,
+            state.config.semantic.fail_closed_on_error,
+        )
+        .await?;
+    *tier0_us += t0_u + t1_u;
     state.telemetry.record_cache_lookup(cache_hit);
 
-    let msg_kinds: Vec<EntityKind> = spans.iter().map(|sp| sp.kind).collect();
-    let verdict =
-        state
-            .policy
-            .evaluate_ingress(session_id, role, source_name, s, &msg_kinds, None);
+    let msg_kinds: Vec<EntityKind> = analysis.spans.iter().map(|sp| sp.kind).collect();
+    let sem_rep = SemanticReport {
+        spans: Vec::new(),
+        injection_score: analysis.injection_score,
+        tool_poisoning_score: analysis.tool_poisoning_score,
+        inference_us: t1_u,
+    };
+    let verdict = state.policy.evaluate_ingress(
+        session_id,
+        role,
+        source_name,
+        s,
+        &msg_kinds,
+        if state.semantic.is_active() {
+            Some(&sem_rep)
+        } else {
+            None
+        },
+    );
     if verdict.decision.is_blocking() && policy_block.is_none() {
         *policy_block = Some((
             verdict.decision.label().to_string(),
@@ -817,9 +847,9 @@ fn process_text_field(
         ));
     }
 
-    if do_anonymize && !spans.is_empty() {
+    if do_anonymize && !analysis.spans.is_empty() {
         let tv = Instant::now();
-        let (anon, recs) = state.vault.anonymize_text(session_id, s, &spans)?;
+        let (anon, recs) = state.vault.anonymize_text(session_id, s, &analysis.spans)?;
         *vault_us += tv.elapsed().as_micros() as u64;
         for r in recs {
             detected_kinds.push(r.kind);

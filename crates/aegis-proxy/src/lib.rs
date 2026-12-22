@@ -13,11 +13,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aegis_core::AegisConfig;
+use aegis_core::{AegisConfig, NoopSemanticDetector, SemanticDetector};
 use aegis_mcp::McpFirewall;
 use aegis_policy::{HitlDecisionInput, HitlQueue, PolicyEngine};
 use aegis_telemetry::{EventLevel, TelemetryStore};
 use aegis_tier0::Tier0Engine;
+use aegis_tier1::OnnxSemanticDetector;
 use aegis_vault::{SecretBroker, VaultStore};
 use anyhow::{Context, Result};
 use axum::Router;
@@ -44,6 +45,7 @@ pub struct GatewayState {
     pub data_local_addr: SocketAddr,
     pub telemetry: Arc<TelemetryStore>,
     pub tier0: Arc<Tier0Engine>,
+    pub semantic: Arc<dyn SemanticDetector>,
     pub vault: Arc<VaultStore>,
     pub secrets: Arc<SecretBroker>,
     pub policy: Arc<PolicyEngine>,
@@ -61,14 +63,23 @@ impl GatewayState {
         let tier0 = Arc::new(
             Tier0Engine::new(&config.anonymizer).context("failed to build Tier 0 engine")?,
         );
+        let semantic: Arc<dyn SemanticDetector> = if config.semantic.enabled {
+            Arc::new(
+                OnnxSemanticDetector::from_config(&config.semantic)
+                    .context("failed to initialize Tier 1 ONNX semantic detector")?,
+            )
+        } else {
+            Arc::new(NoopSemanticDetector)
+        };
         let vault = Arc::new(VaultStore::new(&config.anonymizer));
         let secrets = Arc::new(SecretBroker::from_config(&config.vault));
         let policy = Arc::new(PolicyEngine::new(config.policy.clone()));
         let hitl = Arc::new(HitlQueue::new(config.policy.hitl_timeout_secs));
         let mcp = Arc::new(
-            McpFirewall::new(
+            McpFirewall::with_semantic(
                 config.mcp.clone(),
                 Arc::clone(&tier0),
+                Arc::clone(&semantic),
                 Arc::clone(&vault),
                 Arc::clone(&secrets),
                 Arc::clone(&policy),
@@ -104,6 +115,7 @@ impl GatewayState {
             data_local_addr,
             telemetry,
             tier0,
+            semantic,
             vault,
             secrets,
             policy,

@@ -145,12 +145,15 @@ pub async fn run_stdio_proxy(
                 None
             };
 
-            match fw_s2c.inspect_server_message(
-                &srv_s2c,
-                &sess_s2c,
-                &mut msg,
-                req_method.as_deref(),
-            ) {
+            match fw_s2c
+                .inspect_server_message_async(
+                    &srv_s2c,
+                    &sess_s2c,
+                    &mut msg,
+                    req_method.as_deref(),
+                )
+                .await
+            {
                 McpServerOutcome::Forward { events, .. } => {
                     for ev in events {
                         warn!(server = %ev.server_id, rule = %ev.rule, "{}", ev.message);

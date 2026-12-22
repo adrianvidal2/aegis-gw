@@ -531,6 +531,7 @@ fn kind_priority(kind: EntityKind) -> u8 {
         EntityKind::Email => 85,
         EntityKind::PrivateIp => 80,
         EntityKind::Phone => 75,
+        EntityKind::HealthData => 72,
         EntityKind::Custom => 70,
         EntityKind::Organization | EntityKind::Person | EntityKind::Location => 60,
     }

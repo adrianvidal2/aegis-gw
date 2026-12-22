@@ -69,6 +69,19 @@ internal_domains = [".local", ".corp", ".internal", ".lan"]
 # Diccionario opcional de clientes o proyectos confidenciales (Aho-Corasick SIMD)
 custom_terms = []
 
+# --- Motor Semántico Neuronal Tier-1 (ONNX INT8 en CPU, 0 MiB VRAM, entrenado en training/) ---
+[semantic]
+enabled = false
+model_path = "models/aegis-encoder-v1/aegis-encoder-v1-int8.onnx"
+tokenizer_path = "models/aegis-encoder-v1/tokenizer.json"
+# meta_path = "models/aegis-encoder-v1/aegis_model_meta.json"
+execution_provider = "cpu"
+intra_op_threads = 3                 # Acotado para convivir con --pool-workers 13 de Basalt
+max_concurrent_inferences = 2
+max_windows_per_request = 16
+ner_confidence_threshold = 0.78
+fail_closed_on_error = true
+
 # --- Motor de Políticas e Information Flow Control (IFC / Taint Tracking) ---
 [policy]
 # Perfil: "permissive" | "balanced" | "strict_eu"

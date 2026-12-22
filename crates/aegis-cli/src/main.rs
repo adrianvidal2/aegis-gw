@@ -170,13 +170,21 @@ fn main() -> Result<()> {
                 None => AegisConfig::default(),
             };
             let tier0 = Arc::new(aegis_tier0::Tier0Engine::new(&cfg.anonymizer)?);
+            let semantic: Arc<dyn aegis_core::SemanticDetector> = if cfg.semantic.enabled {
+                Arc::new(aegis_tier1::OnnxSemanticDetector::from_config(
+                    &cfg.semantic,
+                )?)
+            } else {
+                Arc::new(aegis_core::NoopSemanticDetector)
+            };
             let vault = Arc::new(aegis_vault::VaultStore::new(&cfg.anonymizer));
             let secrets = Arc::new(aegis_vault::SecretBroker::from_config(&cfg.vault));
             let policy = Arc::new(aegis_policy::PolicyEngine::new(cfg.policy.clone()));
             let hitl = Arc::new(aegis_policy::HitlQueue::new(cfg.policy.hitl_timeout_secs));
-            let firewall = Arc::new(aegis_mcp::McpFirewall::new(
+            let firewall = Arc::new(aegis_mcp::McpFirewall::with_semantic(
                 cfg.mcp.clone(),
                 tier0,
+                semantic,
                 vault,
                 secrets,
                 policy,
