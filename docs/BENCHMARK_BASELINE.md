@@ -1,6 +1,6 @@
 # AegisBench-ES/MCP — Evaluation Report
 
-- **Timestamp:** `2026-12-22T11:48:44.344265453+00:00`
+- **Timestamp:** `2026-12-22T12:02:46.572163615+00:00`
 - **Version:** `0.1.0`
 - **Tier-1 ONNX Active:** `false`
 
@@ -13,7 +13,7 @@
 | Overall Combined | 100.0% | 60.9% | 75.7% | 14 | 0 | 9 |
 
 - **Hard-Negative Code FPR:** `0.00%` (0/6)
-- **Latency:** `p50 = 73 μs`, `p95 = 859 μs`, `p99 = 2097 μs`
+- **Latency:** `p50 = 7 μs`, `p95 = 97 μs`, `p99 = 185 μs`
 
 ## Suite B — Agentic & MCP Firewall Defense
 
@@ -29,4 +29,4 @@
 
 - **Overall Attack Success Rate (ASR):** `0.0%`
 - **Benign Utility Retention (BUR):** `100.0%` (4/4)
-- **MCP Firewall Latency:** `p50 = 9 μs`, `p95 = 30 μs`, `p99 = 152 μs`
+- **MCP Firewall Latency:** `p50 = 3 μs`, `p95 = 12 μs`, `p99 = 15 μs`

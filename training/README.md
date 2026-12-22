@@ -37,19 +37,19 @@ python generate_synthetic_dataset.py \
 ## 3. Entrenar `Aegis-Encoder-v1` en Blackwell (bf16 + gradient checkpointing)
 
 ```bash
-# Opción A: EuroBERT-210m (máxima precisión en español/idiomas UE)
-python train_aegis_encoder.py \
-  --backbone eurobert \
-  --dataset data/aegis_multitask.jsonl \
-  --output-dir checkpoints/eurobert-v1 \
-  --epochs 3 \
-  --batch-size 16
-
-# Opción B: mmBERT-small o mDeBERTa-v3-small (comparativa de velocidad vs F1)
+# Opción A: mmBERT-small (ModernBERT multilingüe nativo, 140M params, máxima velocidad CPU INT8)
 python train_aegis_encoder.py \
   --backbone mmbert \
   --dataset data/aegis_multitask.jsonl \
   --output-dir checkpoints/mmbert-v1 \
+  --epochs 3 \
+  --batch-size 16
+
+# Opción B: XLM-RoBERTa-base (o EuroBERT-210m con transformers 4.x)
+python train_aegis_encoder.py \
+  --backbone xlmr \
+  --dataset data/aegis_multitask.jsonl \
+  --output-dir checkpoints/xlmr-v1 \
   --epochs 3 \
   --batch-size 16
 ```

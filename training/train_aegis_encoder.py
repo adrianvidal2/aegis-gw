@@ -25,7 +25,7 @@ from transformers import AutoConfig, AutoModel, AutoTokenizer, get_cosine_schedu
 BACKBONES = {
     "eurobert": "EuroBERT/EuroBERT-210m",
     "mmbert": "jhu-clsp/mmBERT-small",
-    "mdeberta": "microsoft/mdeberta-v3-small",
+    "xlmr": "FacebookAI/xlm-roberta-base",
 }
 
 NER_LABELS = [
@@ -47,8 +47,15 @@ LABEL2ID = {lbl: idx for idx, lbl in enumerate(NER_LABELS)}
 class AegisMultiTaskEncoder(nn.Module):
     def __init__(self, backbone_name: str, num_ner_labels: int = len(NER_LABELS), dropout: float = 0.1):
         super().__init__()
-        self.config = AutoConfig.from_pretrained(backbone_name, trust_remote_code=True)
-        self.encoder = AutoModel.from_pretrained(backbone_name, config=self.config, trust_remote_code=True)
+        remote = backbone_name.startswith("EuroBERT/")
+        self.config = AutoConfig.from_pretrained(backbone_name, trust_remote_code=remote)
+        # Use eager attention for clean, deterministic ONNX export across all backbones
+        self.encoder = AutoModel.from_pretrained(
+            backbone_name,
+            config=self.config,
+            trust_remote_code=remote,
+            attn_implementation="eager",
+        )
         hidden = self.config.hidden_size
         self.drop = nn.Dropout(dropout)
         self.ner_head = nn.Linear(hidden, num_ner_labels)
@@ -145,7 +152,7 @@ def fit_temperature(logits: np.ndarray, labels: np.ndarray) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--backbone", choices=list(BACKBONES.keys()), default="eurobert")
+    parser.add_argument("--backbone", choices=list(BACKBONES.keys()), default="mmbert")
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/aegis-encoder-v1"))
     parser.add_argument("--epochs", type=int, default=3)

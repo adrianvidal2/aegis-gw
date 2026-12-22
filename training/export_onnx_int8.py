@@ -25,7 +25,7 @@ def main() -> None:
     parser.add_argument("--bench-iters", type=int, default=30)
     args = parser.parse_args()
 
-    ckpt = torch.load(args.checkpoint / "model.pt", map_location="cpu")
+    ckpt = torch.load(args.checkpoint / "model.pt", map_location="cpu", weights_only=True)
     backbone = ckpt["backbone"]
     model = AegisMultiTaskEncoder(backbone)
     model.load_state_dict(ckpt["state_dict"])
@@ -52,8 +52,9 @@ def main() -> None:
             "injection_logits": {0: "batch"},
             "tool_poisoning_logits": {0: "batch"},
         },
-        opset_version=19,
+        opset_version=18,
         do_constant_folding=True,
+        dynamo=False,
     )
 
     print(f"Quantizing to CPU INT8 -> {int8_path}...")
