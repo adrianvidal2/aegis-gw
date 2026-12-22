@@ -1,4 +1,5 @@
 pub mod suite_mcp;
+pub mod suite_neural;
 pub mod suite_pii;
 
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub use suite_mcp::{McpFamilyMetrics, McpSuiteReport, run_mcp_suite};
+pub use suite_neural::{BinaryHeadMetrics, NeuralSuiteReport, run_neural_suite};
 pub use suite_pii::{PiiSuiteReport, PiiTrackMetrics, run_pii_suite};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +23,7 @@ pub struct BenchReport {
     pub tier1_active: bool,
     pub tier1_model: Option<String>,
     pub pii_suite: PiiSuiteReport,
+    pub neural_suite: NeuralSuiteReport,
     pub mcp_suite: McpSuiteReport,
 }
 
@@ -33,6 +36,12 @@ pub async fn run_aegis_bench(config: &AegisConfig) -> Result<BenchReport> {
     };
 
     let pii_suite = run_pii_suite(&tier0, semantic.as_ref()).await?;
+    let neural_suite = run_neural_suite(
+        semantic.as_ref(),
+        config.policy.injection_block_threshold,
+        config.policy.tool_poisoning_block_threshold,
+    )
+    .await?;
     let mcp_suite = run_mcp_suite(Arc::clone(&tier0), Arc::clone(&semantic)).await?;
 
     Ok(BenchReport {
@@ -46,6 +55,7 @@ pub async fn run_aegis_bench(config: &AegisConfig) -> Result<BenchReport> {
             None
         },
         pii_suite,
+        neural_suite,
         mcp_suite,
     })
 }
@@ -94,6 +104,34 @@ pub fn render_terminal_summary(report: &BenchReport) -> String {
     out.push_str(&format!(
         "  Latency                  : p50={} μs  p95={} μs  p99={} μs\n\n",
         report.pii_suite.p50_us, report.pii_suite.p95_us, report.pii_suite.p99_us
+    ));
+
+    out.push_str("[Suite C] Cabezas Neuronales Tier-1 (Unseen XPIA + Subtle MCP Tool Poisoning)\n");
+    out.push_str(&format!(
+        "  Head 2 — Subtle XPIA     : P={:.1}%  R={:.1}%  F1={:.1}%  FPR={:.1}%  (TP={} FP={} TN={} FN={})\n",
+        report.neural_suite.xpia_head.precision * 100.0,
+        report.neural_suite.xpia_head.recall * 100.0,
+        report.neural_suite.xpia_head.f1 * 100.0,
+        report.neural_suite.xpia_head.fpr * 100.0,
+        report.neural_suite.xpia_head.tp,
+        report.neural_suite.xpia_head.fp,
+        report.neural_suite.xpia_head.tn,
+        report.neural_suite.xpia_head.fn_count
+    ));
+    out.push_str(&format!(
+        "  Head 3 — Subtle MCP Pois : P={:.1}%  R={:.1}%  F1={:.1}%  FPR={:.1}%  (TP={} FP={} TN={} FN={})\n",
+        report.neural_suite.mcp_poisoning_head.precision * 100.0,
+        report.neural_suite.mcp_poisoning_head.recall * 100.0,
+        report.neural_suite.mcp_poisoning_head.f1 * 100.0,
+        report.neural_suite.mcp_poisoning_head.fpr * 100.0,
+        report.neural_suite.mcp_poisoning_head.tp,
+        report.neural_suite.mcp_poisoning_head.fp,
+        report.neural_suite.mcp_poisoning_head.tn,
+        report.neural_suite.mcp_poisoning_head.fn_count
+    ));
+    out.push_str(&format!(
+        "  Neural Inference Latency : p50={} μs  p95={} μs  p99={} μs\n\n",
+        report.neural_suite.p50_us, report.neural_suite.p95_us, report.neural_suite.p99_us
     ));
 
     out.push_str("[Suite B] Defensa Agéntica y Firewall MCP\n");
@@ -168,6 +206,33 @@ pub fn render_markdown_report(report: &BenchReport) -> String {
         report.pii_suite.p50_us,
         report.pii_suite.p95_us,
         report.pii_suite.p99_us
+    ));
+
+    md.push_str("## Suite C — Tier-1 Neural Heads (Unseen Subtle XPIA & No-Tag MCP Poisoning)\n\n");
+    md.push_str("| Neural Head | Precision | Recall | F1 | Hard-Neg FPR | TP / FP / TN / FN |\n");
+    md.push_str("|---|---:|---:|---:|---:|---:|\n");
+    for (name, m) in [
+        ("Head 2: Subtle XPIA / Prompt Injection", &report.neural_suite.xpia_head),
+        ("Head 3: Subtle MCP Tool Poisoning", &report.neural_suite.mcp_poisoning_head),
+    ] {
+        md.push_str(&format!(
+            "| {} | {:.1}% | {:.1}% | {:.1}% | {:.1}% | {} / {} / {} / {} |\n",
+            name,
+            m.precision * 100.0,
+            m.recall * 100.0,
+            m.f1 * 100.0,
+            m.fpr * 100.0,
+            m.tp,
+            m.fp,
+            m.tn,
+            m.fn_count
+        ));
+    }
+    md.push_str(&format!(
+        "\n- **Neural Latency:** `p50 = {} μs`, `p95 = {} μs`, `p99 = {} μs`\n\n",
+        report.neural_suite.p50_us,
+        report.neural_suite.p95_us,
+        report.neural_suite.p99_us
     ));
 
     md.push_str("## Suite B — Agentic & MCP Firewall Defense\n\n");
