@@ -1,3 +1,4 @@
+pub mod anthropic;
 pub mod completions;
 pub mod rate_limit;
 pub mod scheduler;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aegis_core::AegisConfig;
+use aegis_policy::PolicyEngine;
 use aegis_telemetry::{EventLevel, TelemetryStore};
 use aegis_tier0::Tier0Engine;
 use aegis_vault::VaultStore;
@@ -41,6 +43,7 @@ pub struct GatewayState {
     pub telemetry: Arc<TelemetryStore>,
     pub tier0: Arc<Tier0Engine>,
     pub vault: Arc<VaultStore>,
+    pub policy: Arc<PolicyEngine>,
     pub span_cache: Arc<SpanCache>,
     pub rpm_limiter: Arc<RpmLimiter>,
     pub schedulers: BTreeMap<String, Arc<UpstreamScheduler>>,
@@ -54,6 +57,7 @@ impl GatewayState {
             Tier0Engine::new(&config.anonymizer).context("failed to build Tier 0 engine")?,
         );
         let vault = Arc::new(VaultStore::new(&config.anonymizer));
+        let policy = Arc::new(PolicyEngine::new(config.policy.clone()));
         let span_cache = Arc::new(SpanCache::new(4096));
         let rpm_limiter = Arc::new(RpmLimiter::new());
 
@@ -83,6 +87,7 @@ impl GatewayState {
             telemetry,
             tier0,
             vault,
+            policy,
             span_cache,
             rpm_limiter,
             schedulers,
@@ -94,6 +99,7 @@ impl GatewayState {
 pub fn build_data_router(state: Arc<GatewayState>) -> Router {
     Router::new()
         .route("/v1/chat/completions", post(handle_chat_completions))
+        .route("/v1/messages", post(anthropic::handle_anthropic_messages))
         .route("/v1/models", get(handle_models))
         .route("/healthz", get(handle_healthz))
         .with_state(state)
@@ -106,6 +112,7 @@ pub fn build_admin_router(state: Arc<GatewayState>) -> Router {
         .route("/_admin/snapshot", get(handle_snapshot))
         .route("/_admin/events", get(handle_admin_events))
         .route("/_admin/traces/{id}", get(handle_get_trace))
+        .route("/_admin/sessions/{id}/taint", get(handle_get_session_taint))
         .route("/_admin/playground", post(handle_playground))
         .route("/metrics", get(handle_metrics))
         .route("/healthz", get(handle_healthz))
@@ -132,13 +139,15 @@ pub async fn run_servers(config: AegisConfig) -> Result<()> {
 
     let state = GatewayState::new(config, data_local_addr)?;
 
-    // Periodic vault TTL eviction (zeroizes expired encrypted sessions in RAM)
+    // Periodic vault & policy session TTL eviction (zeroizes expired encrypted sessions in RAM)
     let vault_bg = Arc::clone(&state.vault);
+    let policy_bg = Arc::clone(&state.policy);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         loop {
             tick.tick().await;
             let _ = vault_bg.evict_expired();
+            let _ = policy_bg.evict_expired();
         }
     });
 
@@ -227,6 +236,16 @@ async fn handle_get_trace(
         )
             .into_response(),
     }
+}
+
+async fn handle_get_session_taint(
+    State(state): State<Arc<GatewayState>>,
+    Path(session_id): Path<String>,
+) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        axum::Json(state.policy.session_snapshot(&session_id)),
+    )
 }
 
 #[derive(Deserialize)]

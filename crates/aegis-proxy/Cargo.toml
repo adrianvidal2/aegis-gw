@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 aegis-core.workspace = true
+aegis-policy.workspace = true
 aegis-telemetry.workspace = true
 aegis-tier0.workspace = true
 aegis-vault.workspace = true

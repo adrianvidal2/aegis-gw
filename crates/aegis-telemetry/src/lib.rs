@@ -1,6 +1,8 @@
+pub mod audit;
 pub mod metrics;
 pub mod peer_linux;
 
+pub use audit::{AuditVerificationReport, GENESIS_HASH, seal_audit_record, verify_audit_file};
 pub use metrics::{
     AuditRecord, ControlEvent, EventLevel, GatewaySnapshot, RedactionSummary, RequestPhase,
     RequestSnapshot, TelemetryStore, TraceDiffRecord, UpstreamMetricsSnapshot, process_rss_mib,

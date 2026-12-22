@@ -2,7 +2,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aegis_core::{AuthSource, ClientIdentity, EntityKind, GatewayMode, Priority};
+use aegis_core::{AuthSource, ClientIdentity, EntityKind, GatewayMode, PolicyDecision, Priority};
 use aegis_telemetry::{
     EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord, lookup_cached_local_peer,
     resolve_local_tcp_peer,
@@ -109,7 +109,7 @@ pub async fn handle_chat_completions(
         }
     }
 
-    // Tier 0 + Vault Anonymization (when mode is anonymize or hybrid)
+    // Tier 0 + Policy IFC + Vault Anonymization
     let mut tier0_us: u64 = 0;
     let mut vault_us: u64 = 0;
     let mut redaction_summaries: Vec<RedactionSummary> = Vec::new();
@@ -135,6 +135,21 @@ pub async fn handle_chat_completions(
                 detected_kinds = outcome.detected_kinds;
                 original_prompt_preview = outcome.original_preview;
                 anonymized_prompt_preview = outcome.anonymized_preview;
+                if let Some(block) = outcome.policy_block {
+                    return reject_ingress_policy(
+                        &state,
+                        &identity,
+                        &model,
+                        effective_mode,
+                        priority,
+                        stream,
+                        ingress_start,
+                        tier0_us,
+                        vault_us,
+                        redaction_summaries.len() as u32,
+                        block,
+                    );
+                }
             }
             Err(err) => {
                 // Fail-closed: never send plaintext if anonymization fails
@@ -144,10 +159,27 @@ pub async fn handle_chat_completions(
                 );
             }
         }
-    } else if capture_trace {
-        let preview = extract_messages_preview(&payload);
-        original_prompt_preview = preview.clone();
-        anonymized_prompt_preview = preview;
+    } else {
+        if let Some(block) = evaluate_passthrough_ingress(&state, &session_id, &payload) {
+            return reject_ingress_policy(
+                &state,
+                &identity,
+                &model,
+                effective_mode,
+                priority,
+                stream,
+                ingress_start,
+                0,
+                0,
+                0,
+                block,
+            );
+        }
+        if capture_trace {
+            let preview = extract_messages_preview(&payload);
+            original_prompt_preview = preview.clone();
+            anonymized_prompt_preview = preview;
+        }
     }
 
     // Resolve target upstream, applying Hybrid sovereign diversion when sensitive local_only entities appear
@@ -415,6 +447,8 @@ pub async fn handle_chat_completions(
     if is_sse {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
         let telemetry = Arc::clone(&state.telemetry);
+        let policy = Arc::clone(&state.policy);
+        let session_for_stream = session_id.clone();
 
         tokio::spawn(async move {
             let _permit_guard = permit;
@@ -424,6 +458,8 @@ pub async fn handle_chat_completions(
             let mut last_broadcast = Instant::now();
             let mut byte_stream = upstream_resp.bytes_stream();
             let mut stream_err: Option<String> = None;
+            let mut stream_blocked: Option<(String, String)> = None;
+            let mut sse_tool_buf = String::new();
 
             while let Some(chunk_res) = byte_stream.next().await {
                 match chunk_res {
@@ -437,6 +473,42 @@ pub async fn handle_chat_completions(
                         } else {
                             rehydrator_pipe.process_chunk(&chunk)
                         };
+
+                        // Inspect streamed tool_calls deltas against IFC policy before forwarding
+                        if let Some((rule, reason)) = inspect_sse_tool_calls(
+                            &policy,
+                            &session_for_stream,
+                            &out_chunk,
+                            &mut sse_tool_buf,
+                        ) {
+                            let is_trifecta = rule == "ifc:lethal_trifecta";
+                            telemetry.record_policy_block(is_trifecta);
+                            telemetry.set_request_policy(
+                                req_id,
+                                "deny".to_string(),
+                                Some(rule.clone()),
+                            );
+                            telemetry.push_event(
+                                EventLevel::Policy,
+                                Some(req_id),
+                                format!("#{req_id} BLOCKED streamed tool_call [{rule}]: {reason}"),
+                            );
+                            let err_frame = format!(
+                                "data: {}\n\ndata: [DONE]\n\n",
+                                json!({
+                                    "error": {
+                                        "type": "aegis_policy_blocked",
+                                        "rule": rule,
+                                        "message": reason,
+                                        "code": 403
+                                    }
+                                })
+                            );
+                            let _ = tx.send(Ok(Bytes::from(err_frame)));
+                            stream_blocked = Some((rule, reason));
+                            break;
+                        }
+
                         if !out_chunk.is_empty() && tx.send(Ok(out_chunk)).is_err() {
                             break;
                         }
@@ -473,7 +545,7 @@ pub async fn handle_chat_completions(
                 }
             }
 
-            if !rehydrator_pipe.is_noop() {
+            if stream_blocked.is_none() && !rehydrator_pipe.is_noop() {
                 let tail = rehydrator_pipe.finish();
                 if !tail.is_empty() {
                     let _ = tx.send(Ok(tail));
@@ -504,14 +576,20 @@ pub async fn handle_chat_completions(
                 (None, None)
             };
 
-            let phase = if stream_err.is_some() {
-                RequestPhase::Error
+            let (final_status, phase, final_err) = if let Some((rule, reason)) = stream_blocked {
+                (
+                    StatusCode::FORBIDDEN.as_u16(),
+                    RequestPhase::Rejected,
+                    Some(format!("[{rule}] {reason}")),
+                )
+            } else if stream_err.is_some() {
+                (status.as_u16(), RequestPhase::Error, stream_err)
             } else {
-                RequestPhase::Completed
+                (status.as_u16(), RequestPhase::Completed, None)
             };
             telemetry.finish_request(
                 req_id,
-                status.as_u16(),
+                final_status,
                 phase,
                 pt,
                 ct,
@@ -521,7 +599,7 @@ pub async fn handle_chat_completions(
                 ingress_start.elapsed().as_millis() as u64,
                 decode_tok_s,
                 tpot_ms,
-                stream_err,
+                final_err,
             );
         });
 
@@ -563,13 +641,45 @@ pub async fn handle_chat_completions(
     };
     drop(permit);
 
-    let (final_resp_bytes, raw_text, rehydrated_text) = if status.is_success()
-        && (!rehydrate_pairs.is_empty() || capture_trace)
-    {
-        rehydrate_non_stream_json(&raw_resp_bytes, &state, &session_id, !rehydrate_pairs.is_empty())
+    let (final_resp_bytes, raw_text, rehydrated_text, tool_call_block) = if status.is_success() {
+        rehydrate_and_guard_non_stream_json(
+            &raw_resp_bytes,
+            &state,
+            &session_id,
+            !rehydrate_pairs.is_empty(),
+        )
     } else {
-        (raw_resp_bytes, String::new(), String::new())
+        (raw_resp_bytes, String::new(), String::new(), None)
     };
+
+    if let Some((decision_label, rule, reason)) = tool_call_block {
+        let is_trifecta = rule == "ifc:lethal_trifecta";
+        state.telemetry.record_policy_block(is_trifecta);
+        state
+            .telemetry
+            .set_request_policy(req_id, decision_label.clone(), Some(rule.clone()));
+        state.telemetry.push_event(
+            EventLevel::Policy,
+            Some(req_id),
+            format!("#{req_id} BLOCKED tool_call [{rule}]: {reason}"),
+        );
+        let (pt, ct, rt, ot) = extract_non_stream_usage(&final_resp_bytes);
+        state.telemetry.finish_request(
+            req_id,
+            StatusCode::FORBIDDEN.as_u16(),
+            RequestPhase::Rejected,
+            pt,
+            ct,
+            rt,
+            ot,
+            Some(upstream_start.elapsed().as_millis() as u64),
+            ingress_start.elapsed().as_millis() as u64,
+            None,
+            None,
+            Some(format!("[{rule}] {reason}")),
+        );
+        return policy_blocked_error(&rule, &reason, &decision_label);
+    }
 
     if capture_trace {
         state
@@ -628,6 +738,7 @@ struct AnonymizeOutcome {
     detected_kinds: Vec<EntityKind>,
     original_preview: String,
     anonymized_preview: String,
+    policy_block: Option<(String, String, String)>,
 }
 
 fn anonymize_messages_payload(
@@ -642,6 +753,7 @@ fn anonymize_messages_payload(
     let mut detected_kinds = Vec::new();
     let mut orig_parts = Vec::new();
     let mut anon_parts = Vec::new();
+    let mut policy_block: Option<(String, String, String)> = None;
 
     if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
         for msg in messages.iter_mut() {
@@ -650,6 +762,10 @@ fn anonymize_messages_payload(
                 .and_then(Value::as_str)
                 .unwrap_or("user")
                 .to_string();
+            let tool_name = msg
+                .get("name")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
 
             if let Some(content_val) = msg.get_mut("content") {
                 match content_val {
@@ -661,6 +777,23 @@ fn anonymize_messages_payload(
                         let (spans, cache_hit) = state.span_cache.scan_cached(&state.tier0, s);
                         tier0_us += t0.elapsed().as_micros() as u64;
                         state.telemetry.record_cache_lookup(cache_hit);
+
+                        let msg_kinds: Vec<EntityKind> = spans.iter().map(|sp| sp.kind).collect();
+                        let verdict = state.policy.evaluate_ingress(
+                            session_id,
+                            &role,
+                            tool_name.as_deref(),
+                            s,
+                            &msg_kinds,
+                            None,
+                        );
+                        if verdict.decision.is_blocking() && policy_block.is_none() {
+                            policy_block = Some((
+                                verdict.decision.label().to_string(),
+                                verdict.decision.rule().unwrap_or("policy").to_string(),
+                                verdict.decision.reason().unwrap_or("blocked").to_string(),
+                            ));
+                        }
 
                         if !spans.is_empty() {
                             let tv = Instant::now();
@@ -695,6 +828,24 @@ fn anonymize_messages_payload(
                                 tier0_us += t0.elapsed().as_micros() as u64;
                                 state.telemetry.record_cache_lookup(cache_hit);
 
+                                let msg_kinds: Vec<EntityKind> =
+                                    spans.iter().map(|sp| sp.kind).collect();
+                                let verdict = state.policy.evaluate_ingress(
+                                    session_id,
+                                    &role,
+                                    tool_name.as_deref(),
+                                    s,
+                                    &msg_kinds,
+                                    None,
+                                );
+                                if verdict.decision.is_blocking() && policy_block.is_none() {
+                                    policy_block = Some((
+                                        verdict.decision.label().to_string(),
+                                        verdict.decision.rule().unwrap_or("policy").to_string(),
+                                        verdict.decision.reason().unwrap_or("blocked").to_string(),
+                                    ));
+                                }
+
                                 if !spans.is_empty() {
                                     let tv = Instant::now();
                                     let (anon, recs) =
@@ -720,6 +871,45 @@ fn anonymize_messages_payload(
                     _ => {}
                 }
             }
+
+            // Also anonymize assistant history tool_calls arguments so secrets in prior tool calls never leak
+            if let Some(tcs) = msg.get_mut("tool_calls").and_then(Value::as_array_mut) {
+                for tc in tcs {
+                    if let Some(func) = tc.get_mut("function").and_then(Value::as_object_mut)
+                        && let Some(Value::String(args)) = func.get_mut("arguments")
+                    {
+                        let t0 = Instant::now();
+                        let (spans, cache_hit) = state.span_cache.scan_cached(&state.tier0, args);
+                        tier0_us += t0.elapsed().as_micros() as u64;
+                        state.telemetry.record_cache_lookup(cache_hit);
+                        let msg_kinds: Vec<EntityKind> = spans.iter().map(|sp| sp.kind).collect();
+                        let _ = state.policy.evaluate_ingress(
+                            session_id,
+                            &role,
+                            tool_name.as_deref(),
+                            args,
+                            &msg_kinds,
+                            None,
+                        );
+                        if !spans.is_empty() {
+                            let tv = Instant::now();
+                            let (anon, recs) =
+                                state.vault.anonymize_text(session_id, args, &spans)?;
+                            vault_us += tv.elapsed().as_micros() as u64;
+                            for r in recs {
+                                detected_kinds.push(r.kind);
+                                redactions.push(RedactionSummary {
+                                    kind: format!("{:?}", r.kind),
+                                    placeholder: r.placeholder,
+                                    source: r.source,
+                                    original_len: r.original_len,
+                                });
+                            }
+                            *args = anon;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -730,7 +920,184 @@ fn anonymize_messages_payload(
         detected_kinds,
         original_preview: truncate_preview(orig_parts.join("\n"), 16 * 1024),
         anonymized_preview: truncate_preview(anon_parts.join("\n"), 16 * 1024),
+        policy_block,
     })
+}
+
+fn evaluate_passthrough_ingress(
+    state: &GatewayState,
+    session_id: &str,
+    payload: &Value,
+) -> Option<(String, String, String)> {
+    let messages = payload.get("messages").and_then(Value::as_array)?;
+    for msg in messages {
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+        let tool_name = msg.get("name").and_then(Value::as_str);
+        if let Some(s) = msg.get("content").and_then(Value::as_str) {
+            let (spans, cache_hit) = state.span_cache.scan_cached(&state.tier0, s);
+            state.telemetry.record_cache_lookup(cache_hit);
+            let kinds: Vec<EntityKind> = spans.iter().map(|sp| sp.kind).collect();
+            let v = state
+                .policy
+                .evaluate_ingress(session_id, role, tool_name, s, &kinds, None);
+            if v.decision.is_blocking() {
+                return Some((
+                    v.decision.label().to_string(),
+                    v.decision.rule().unwrap_or("policy").to_string(),
+                    v.decision.reason().unwrap_or("blocked").to_string(),
+                ));
+            }
+        } else if let Some(parts) = msg.get("content").and_then(Value::as_array) {
+            for part in parts {
+                if part.get("type").and_then(Value::as_str) == Some("text")
+                    && let Some(s) = part.get("text").and_then(Value::as_str)
+                {
+                    let (spans, cache_hit) = state.span_cache.scan_cached(&state.tier0, s);
+                    state.telemetry.record_cache_lookup(cache_hit);
+                    let kinds: Vec<EntityKind> = spans.iter().map(|sp| sp.kind).collect();
+                    let v = state.policy.evaluate_ingress(
+                        session_id,
+                        role,
+                        tool_name,
+                        s,
+                        &kinds,
+                        None,
+                    );
+                    if v.decision.is_blocking() {
+                        return Some((
+                            v.decision.label().to_string(),
+                            v.decision.rule().unwrap_or("policy").to_string(),
+                            v.decision.reason().unwrap_or("blocked").to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reject_ingress_policy(
+    state: &GatewayState,
+    identity: &ClientIdentity,
+    model: &str,
+    effective_mode: GatewayMode,
+    priority: Priority,
+    stream: bool,
+    ingress_start: Instant,
+    tier0_us: u64,
+    vault_us: u64,
+    redacted_count: u32,
+    (decision_label, rule, reason): (String, String, String),
+) -> Response {
+    let req_id = state.telemetry.next_request_id();
+    let overhead_us = ingress_start.elapsed().as_micros() as u64;
+    let is_trifecta = rule == "ifc:lethal_trifecta";
+    state.telemetry.record_policy_block(is_trifecta);
+    state.telemetry.start_request(
+        req_id,
+        identity,
+        model.to_string(),
+        "policy-guard".to_string(),
+        effective_mode,
+        priority,
+        stream,
+        overhead_us,
+        tier0_us,
+        vault_us,
+        redacted_count,
+    );
+    state
+        .telemetry
+        .set_request_policy(req_id, decision_label.clone(), Some(rule.clone()));
+    state.telemetry.push_event(
+        EventLevel::Policy,
+        Some(req_id),
+        format!("#{req_id} BLOCKED ingress [{rule}]: {reason}"),
+    );
+    state.telemetry.finish_request(
+        req_id,
+        StatusCode::FORBIDDEN.as_u16(),
+        RequestPhase::Rejected,
+        0,
+        0,
+        0,
+        0,
+        None,
+        ingress_start.elapsed().as_millis() as u64,
+        None,
+        None,
+        Some(format!("[{rule}] {reason}")),
+    );
+    policy_blocked_error(&rule, &reason, &decision_label)
+}
+
+fn inspect_sse_tool_calls(
+    policy: &aegis_policy::PolicyEngine,
+    session_id: &str,
+    chunk: &[u8],
+    line_buf: &mut String,
+) -> Option<(String, String)> {
+    let text = std::str::from_utf8(chunk).ok()?;
+    if !text.contains("tool_calls") && line_buf.is_empty() {
+        return None;
+    }
+    line_buf.push_str(text);
+    while let Some(nl) = line_buf.find('\n') {
+        let line = line_buf[..nl].trim().to_string();
+        line_buf.drain(..=nl);
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        let Some(choices) = val.get("choices").and_then(Value::as_array) else {
+            continue;
+        };
+        for ch in choices {
+            let Some(tcs) = ch
+                .get("delta")
+                .and_then(|d| d.get("tool_calls"))
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            for tc in tcs {
+                if let Some(func) = tc.get("function") {
+                    let name = func.get("name").and_then(Value::as_str).unwrap_or("");
+                    let args = func.get("arguments").and_then(Value::as_str).unwrap_or("");
+                    if !name.is_empty() {
+                        let v = policy.evaluate_tool_call(session_id, name, args);
+                        if v.decision.is_blocking() {
+                            return Some((
+                                v.decision.rule().unwrap_or("policy").to_string(),
+                                v.decision.reason().unwrap_or("blocked").to_string(),
+                            ));
+                        }
+                    } else if !args.is_empty() {
+                        // Also check invisible unicode smuggling in continuation argument chunks
+                        let v = policy.evaluate_tool_call(session_id, "stream_continuation", args);
+                        if matches!(
+                            v.decision,
+                            PolicyDecision::Deny { ref rule, .. } if rule == "ifc:tool_arg_unicode_smuggling"
+                        ) {
+                            return Some((
+                                v.decision.rule().unwrap_or("policy").to_string(),
+                                v.decision.reason().unwrap_or("blocked").to_string(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn extract_messages_preview(payload: &Value) -> String {
@@ -746,7 +1113,7 @@ fn extract_messages_preview(payload: &Value) -> String {
     truncate_preview(parts.join("\n"), 16 * 1024)
 }
 
-fn truncate_preview(mut s: String, max_bytes: usize) -> String {
+pub(crate) fn truncate_preview(mut s: String, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s;
     }
@@ -759,19 +1126,25 @@ fn truncate_preview(mut s: String, max_bytes: usize) -> String {
     s
 }
 
-fn rehydrate_non_stream_json(
+fn rehydrate_and_guard_non_stream_json(
     raw_bytes: &[u8],
     state: &GatewayState,
     session_id: &str,
     do_rehydrate: bool,
-) -> (Bytes, String, String) {
+) -> (Bytes, String, String, Option<(String, String, String)>) {
     let Ok(mut val) = serde_json::from_slice::<Value>(raw_bytes) else {
-        return (Bytes::copy_from_slice(raw_bytes), String::new(), String::new());
+        return (
+            Bytes::copy_from_slice(raw_bytes),
+            String::new(),
+            String::new(),
+            None,
+        );
     };
 
     let mut raw_capture = String::new();
     let mut reh_capture = String::new();
     let mut modified = false;
+    let mut policy_block: Option<(String, String, String)> = None;
 
     if let Some(choices) = val.get_mut("choices").and_then(Value::as_array_mut) {
         for choice in choices {
@@ -798,17 +1171,37 @@ fn rehydrate_non_stream_json(
                         modified = true;
                     }
                 }
-                if do_rehydrate
-                    && let Some(tcs) = msg.get_mut("tool_calls").and_then(Value::as_array_mut)
-                {
+                if let Some(tcs) = msg.get_mut("tool_calls").and_then(Value::as_array_mut) {
                     for tc in tcs {
-                        if let Some(func) = tc.get_mut("function").and_then(Value::as_object_mut)
-                            && let Some(Value::String(args)) = func.get_mut("arguments")
-                            && let Ok(restored) = state.vault.rehydrate_text(session_id, args)
-                            && restored != *args
-                        {
-                            *args = restored;
-                            modified = true;
+                        if let Some(func) = tc.get_mut("function").and_then(Value::as_object_mut) {
+                            let name = func
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            if do_rehydrate
+                                && let Some(Value::String(args)) = func.get_mut("arguments")
+                                && let Ok(restored) = state.vault.rehydrate_text(session_id, args)
+                                && restored != *args
+                            {
+                                *args = restored;
+                                modified = true;
+                            }
+                            let args_str = func
+                                .get("arguments")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            if !name.is_empty() {
+                                let verdict =
+                                    state.policy.evaluate_tool_call(session_id, &name, args_str);
+                                if verdict.decision.is_blocking() && policy_block.is_none() {
+                                    policy_block = Some((
+                                        verdict.decision.label().to_string(),
+                                        verdict.decision.rule().unwrap_or("policy").to_string(),
+                                        verdict.decision.reason().unwrap_or("blocked").to_string(),
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
@@ -823,10 +1216,10 @@ fn rehydrate_non_stream_json(
     } else {
         Bytes::copy_from_slice(raw_bytes)
     };
-    (bytes, raw_capture, reh_capture)
+    (bytes, raw_capture, reh_capture, policy_block)
 }
 
-fn attach_aegis_headers(
+pub(crate) fn attach_aegis_headers(
     headers: &mut HeaderMap,
     req_id: u64,
     session_id: &str,
@@ -843,7 +1236,7 @@ fn attach_aegis_headers(
     }
 }
 
-fn parse_mode_header(value: &str) -> Option<GatewayMode> {
+pub(crate) fn parse_mode_header(value: &str) -> Option<GatewayMode> {
     match value.trim().to_ascii_lowercase().as_str() {
         "passthrough" | "pass" | "off" => Some(GatewayMode::Passthrough),
         "anonymize" | "anon" | "on" => Some(GatewayMode::Anonymize),
@@ -852,7 +1245,7 @@ fn parse_mode_header(value: &str) -> Option<GatewayMode> {
     }
 }
 
-fn resolve_session_id(headers: &HeaderMap, identity: &ClientIdentity, payload: &Value) -> String {
+pub(crate) fn resolve_session_id(headers: &HeaderMap, identity: &ClientIdentity, payload: &Value) -> String {
     if let Some(hdr) = headers
         .get("x-gw-session")
         .or_else(|| headers.get("x-aegis-session"))
@@ -906,7 +1299,7 @@ fn extract_non_stream_usage(bytes: &[u8]) -> (u64, u64, u64, u64) {
 /// Zero-blocking identity resolution on the critical hot path (< 10 μs).
 /// Uses lock-free `DashMap` peer cache on loopback; returns `needs_async_peer_lookup = true`
 /// on cache miss so `/proc/<pid>/fd` scanning runs in background parallel to Basalt prefill.
-fn resolve_identity_fast(
+pub(crate) fn resolve_identity_fast(
     state: &GatewayState,
     peer_addr: SocketAddr,
     headers: &HeaderMap,
@@ -1051,7 +1444,7 @@ fn resolve_identity_fast(
     ))
 }
 
-fn json_error(status: StatusCode, message: String) -> Response {
+pub(crate) fn json_error(status: StatusCode, message: String) -> Response {
     let body = json!({
         "error": {
             "message": message,
@@ -1060,4 +1453,21 @@ fn json_error(status: StatusCode, message: String) -> Response {
         }
     });
     (status, axum::Json(body)).into_response()
+}
+
+pub(crate) fn policy_blocked_error(rule: &str, reason: &str, decision: &str) -> Response {
+    let body = json!({
+        "error": {
+            "message": reason,
+            "type": "aegis_policy_blocked",
+            "rule": rule,
+            "decision": decision,
+            "code": 403
+        }
+    });
+    let mut resp = (StatusCode::FORBIDDEN, axum::Json(body)).into_response();
+    if let Ok(v) = HeaderValue::from_str(rule) {
+        resp.headers_mut().insert("x-aegis-policy-rule", v);
+    }
+    resp
 }

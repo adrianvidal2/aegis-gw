@@ -87,6 +87,13 @@ enum Commands {
         #[arg(short, long)]
         config: PathBuf,
     },
+
+    /// Verify cryptographic BLAKE3 hash-chain integrity of a JSONL audit ledger
+    VerifyAudit {
+        /// Path to audit JSONL ledger file
+        #[arg(default_value = "aegis-audit.jsonl")]
+        path: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -96,14 +103,40 @@ fn main() -> Result<()> {
         Commands::CheckConfig { config } => {
             let cfg = AegisConfig::from_file(&config)?;
             println!(
-                "OK: {} | data={} | admin={} | upstreams={} | default={}",
+                "OK: {} | profile={:?} | data={} | admin={} | upstreams={} | default={}",
                 config.display(),
+                cfg.server.profile,
                 cfg.server.data_bind,
                 cfg.server.admin_bind,
                 cfg.upstreams.len(),
                 cfg.routing.default_upstream
             );
             Ok(())
+        }
+        Commands::VerifyAudit { path } => {
+            let report = aegis_telemetry::verify_audit_file(&path)?;
+            if report.valid {
+                println!(
+                    "AUDIT OK: {} | total={} | verified_chained={} | legacy_unhashed={} | last_seq={} | head={}",
+                    path.display(),
+                    report.total_lines,
+                    report.verified_chained_records,
+                    report.legacy_unhashed_records,
+                    report.last_seq,
+                    report.last_hash.as_deref().unwrap_or("none")
+                );
+                Ok(())
+            } else {
+                anyhow::bail!(
+                    "AUDIT TAMPERING DETECTED in {} at line {}: {}",
+                    path.display(),
+                    report.failure_line.unwrap_or(0),
+                    report
+                        .failure_reason
+                        .as_deref()
+                        .unwrap_or("unknown integrity error")
+                );
+            }
         }
         Commands::Serve {
             config,

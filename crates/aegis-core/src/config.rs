@@ -7,6 +7,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::detector::EntityKind;
 use crate::identity::Priority;
+use crate::policy::{PolicyProfile, ToolPolicyRule, TrifectaAction};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerProfile {
+    #[default]
+    Dev,
+    Production,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -28,9 +37,64 @@ pub struct AegisConfig {
     #[serde(default)]
     pub anonymizer: AnonymizerConfig,
     #[serde(default)]
+    pub policy: PolicyConfig,
+    #[serde(default)]
     pub upstreams: BTreeMap<String, UpstreamConfig>,
     #[serde(default)]
     pub auth: AuthConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyConfig {
+    #[serde(default)]
+    pub profile: PolicyProfile,
+    /// Deterministic Lethal Trifecta breaker: Confidential + Untrusted + High-Risk Sink.
+    #[serde(default = "default_true")]
+    pub enforce_lethal_trifecta: bool,
+    #[serde(default)]
+    pub trifecta_action: TrifectaAction,
+    /// Block invisible Unicode Tag smuggling (U+E0000..=U+E007F) and BiDi Trojan Source controls.
+    #[serde(default = "default_true")]
+    pub block_invisible_unicode: bool,
+    #[serde(default = "default_injection_threshold")]
+    pub injection_block_threshold: f32,
+    #[serde(default = "default_tool_poisoning_threshold")]
+    pub tool_poisoning_block_threshold: f32,
+    #[serde(default = "default_vault_ttl_secs")]
+    pub session_ttl_secs: u64,
+    #[serde(default = "default_max_policy_sessions")]
+    pub max_sessions: usize,
+    /// Explicit per-tool trust levels & capabilities (overrides heuristic classifier).
+    #[serde(default)]
+    pub tools: BTreeMap<String, ToolPolicyRule>,
+}
+
+fn default_injection_threshold() -> f32 {
+    0.85
+}
+
+fn default_tool_poisoning_threshold() -> f32 {
+    0.80
+}
+
+fn default_max_policy_sessions() -> usize {
+    4096
+}
+
+impl Default for PolicyConfig {
+    fn default() -> Self {
+        Self {
+            profile: PolicyProfile::default(),
+            enforce_lethal_trifecta: true,
+            trifecta_action: TrifectaAction::default(),
+            block_invisible_unicode: true,
+            injection_block_threshold: default_injection_threshold(),
+            tool_poisoning_block_threshold: default_tool_poisoning_threshold(),
+            session_ttl_secs: default_vault_ttl_secs(),
+            max_sessions: default_max_policy_sessions(),
+            tools: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +138,8 @@ impl Default for AnonymizerConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
+    #[serde(default)]
+    pub profile: ServerProfile,
     #[serde(default = "default_data_bind")]
     pub data_bind: SocketAddr,
     #[serde(default = "default_admin_bind")]
@@ -90,6 +156,9 @@ pub struct ServerConfig {
 pub struct TelemetryConfig {
     #[serde(default = "default_audit_path")]
     pub audit_jsonl_path: Option<String>,
+    /// Enable BLAKE3 tamper-evident hash-chain linking every audit record sequentially.
+    #[serde(default = "default_true")]
+    pub audit_hash_chain: bool,
     #[serde(default = "default_recent_capacity")]
     pub recent_requests_capacity: usize,
     #[serde(default = "default_recent_capacity")]
@@ -220,6 +289,7 @@ fn default_role() -> String {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
+            profile: ServerProfile::Dev,
             data_bind: default_data_bind(),
             admin_bind: default_admin_bind(),
             worker_threads: default_worker_threads(),
@@ -233,6 +303,7 @@ impl Default for TelemetryConfig {
     fn default() -> Self {
         Self {
             audit_jsonl_path: default_audit_path(),
+            audit_hash_chain: true,
             recent_requests_capacity: default_recent_capacity(),
             recent_events_capacity: default_recent_capacity(),
             inject_stream_usage: true,
@@ -274,6 +345,7 @@ impl Default for AegisConfig {
             telemetry: TelemetryConfig::default(),
             routing: RoutingConfig::default(),
             anonymizer: AnonymizerConfig::default(),
+            policy: PolicyConfig::default(),
             upstreams,
             auth: AuthConfig::default(),
         }
@@ -328,6 +400,18 @@ impl AegisConfig {
                 self.routing.default_upstream
             );
         }
+        if self.server.profile == ServerProfile::Production {
+            if !self.auth.require_auth {
+                bail!(
+                    "server.profile = 'production' requires auth.require_auth = true (fail-closed)"
+                );
+            }
+            if self.telemetry.inspect_local {
+                bail!(
+                    "server.profile = 'production' requires telemetry.inspect_local = false (zero plaintext prompt retention)"
+                );
+            }
+        }
         for (name, up) in &self.upstreams {
             if up.max_in_flight == 0 {
                 bail!("upstream '{name}': max_in_flight must be >= 1");
@@ -378,5 +462,20 @@ mod tests {
         let mut cfg = AegisConfig::default();
         cfg.server.admin_bind = cfg.server.data_bind;
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn production_profile_enforces_auth_and_disables_inspect_local() {
+        let mut cfg = AegisConfig::default();
+        cfg.server.profile = ServerProfile::Production;
+        // Fails when require_auth is false
+        assert!(cfg.validate().is_err());
+
+        cfg.auth.require_auth = true;
+        // Still fails while inspect_local is true
+        assert!(cfg.validate().is_err());
+
+        cfg.telemetry.inspect_local = false;
+        assert!(cfg.validate().is_ok());
     }
 }

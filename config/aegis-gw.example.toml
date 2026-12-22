@@ -2,7 +2,10 @@
 # Copia este archivo a `aegis-gw.toml` y ajústalo a tus necesidades.
 
 [server]
-# Plano de Datos (API /v1/chat/completions, /v1/models, /healthz)
+# Perfil operativo: "dev" (permite inspect_local y sin auth local) o "production" (exige require_auth=true e inspect_local=false)
+profile = "dev"
+
+# Plano de Datos (API /v1/chat/completions, /v1/messages, /v1/models, /healthz)
 data_bind = "127.0.0.1:8090"
 
 # Plano de Control (Consola Web /_ui, API /_admin/*, live feed de `aegis-gw top`, /metrics Prometheus)
@@ -21,6 +24,9 @@ trusted_proxies = []
 [telemetry]
 # Registro auditable sin PII en claro (JSONL listo para Wazuh/OpenSearch). Vacío para desactivar escritura en disco.
 audit_jsonl_path = "aegis-audit.jsonl"
+
+# Cadena hash criptográfica BLAKE3 (tamper-evident) verificable con `aegis-gw verify-audit`
+audit_hash_chain = true
 
 # Número máximo de peticiones recientes guardadas en el ring buffer en memoria (para TUI y Web UI)
 recent_requests_capacity = 200
@@ -62,6 +68,27 @@ internal_domains = [".local", ".corp", ".internal", ".lan"]
 
 # Diccionario opcional de clientes o proyectos confidenciales (Aho-Corasick SIMD)
 custom_terms = []
+
+# --- Motor de Políticas e Information Flow Control (IFC / Taint Tracking) ---
+[policy]
+# Perfil: "permissive" | "balanced" | "strict_eu"
+profile = "balanced"
+# Bloquea determinísticamente la Trifecta Letal (Confidencial + Entrada externa no confiable + Tool de salida/ejecución)
+enforce_lethal_trifecta = true
+# Acción ante Trifecta Letal: "deny" | "require_hitl" | "audit_only"
+trifecta_action = "deny"
+# Bloquea contrabando de Unicode invisible (Tags U+E0000..U+E007F) y controles BiDi (Trojan Source)
+block_invisible_unicode = true
+injection_block_threshold = 0.85
+tool_poisoning_block_threshold = 0.80
+
+# Ejemplo de reglas declarativas por herramienta (sobrescribe el clasificador heurístico):
+# [policy.tools.fetch_email]
+# trust_level = "untrusted_external"
+# capabilities = ["read_public"]
+#
+# [policy.tools.send_email]
+# capabilities = ["egress"]
 
 # --- Upstreams ---
 [upstreams.basalt-local]

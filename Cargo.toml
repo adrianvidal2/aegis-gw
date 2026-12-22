@@ -5,6 +5,7 @@ members = [
     "crates/aegis-telemetry",
     "crates/aegis-tier0",
     "crates/aegis-vault",
+    "crates/aegis-policy",
     "crates/aegis-proxy",
     "crates/aegis-tui",
     "crates/aegis-cli",
@@ -51,6 +52,7 @@ aegis-core = { path = "crates/aegis-core" }
 aegis-telemetry = { path = "crates/aegis-telemetry" }
 aegis-tier0 = { path = "crates/aegis-tier0" }
 aegis-vault = { path = "crates/aegis-vault" }
+aegis-policy = { path = "crates/aegis-policy" }
 aegis-proxy = { path = "crates/aegis-proxy" }
 aegis-tui = { path = "crates/aegis-tui" }
 

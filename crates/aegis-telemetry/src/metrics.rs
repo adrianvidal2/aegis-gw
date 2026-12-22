@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
-use tracing::warn;
+use crate::audit::{resume_chain_state, seal_audit_record};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,14 +99,26 @@ pub struct RequestSnapshot {
     pub decode_tok_s: Option<f64>,
     pub tpot_ms: Option<f64>,
     pub gateway_overhead_us: u64,
+    #[serde(default)]
     pub tier0_us: u64,
+    #[serde(default)]
     pub vault_us: u64,
     pub redacted_entities: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_rule: Option<String>,
     pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditRecord {
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_hash: Option<String>,
     pub timestamp: DateTime<Utc>,
     pub request_id: u64,
     pub source_addr: String,
@@ -129,9 +141,15 @@ pub struct AuditRecord {
     pub total_ms: u64,
     pub decode_tok_s: Option<f64>,
     pub gateway_overhead_us: u64,
+    #[serde(default)]
     pub tier0_us: u64,
+    #[serde(default)]
     pub vault_us: u64,
     pub redacted_entities: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_rule: Option<String>,
     pub error: Option<String>,
 }
 
@@ -164,6 +182,10 @@ pub struct GatewaySnapshot {
     pub cache_hits: u64,
     pub cache_misses: u64,
     pub hybrid_diverts: u64,
+    #[serde(default)]
+    pub policy_blocks: u64,
+    #[serde(default)]
+    pub trifecta_blocks: u64,
     pub avg_decode_tok_s: f64,
     pub p50_ttft_ms: u64,
     pub p99_ttft_ms: u64,
@@ -199,6 +221,8 @@ pub struct TelemetryStore {
     cache_hits: AtomicU64,
     cache_misses: AtomicU64,
     hybrid_diverts: AtomicU64,
+    policy_blocks: AtomicU64,
+    trifecta_blocks: AtomicU64,
     upstreams: BTreeMap<String, UpstreamCounters>,
     active_requests: DashMap<u64, RequestSnapshot>,
     recent_requests: RwLock<VecDeque<RequestSnapshot>>,
@@ -234,12 +258,13 @@ impl TelemetryStore {
 
         let (live_tx, _) = broadcast::channel(256);
 
+        let hash_chain = config.telemetry.audit_hash_chain;
         let audit_tx = config
             .telemetry
             .audit_jsonl_path
             .as_ref()
             .filter(|p| !p.trim().is_empty())
-            .map(|path| spawn_audit_writer(path.clone()));
+            .map(|path| spawn_audit_writer(path.clone(), hash_chain));
 
         Self {
             started_at: Instant::now(),
@@ -256,6 +281,8 @@ impl TelemetryStore {
             cache_hits: AtomicU64::new(0),
             cache_misses: AtomicU64::new(0),
             hybrid_diverts: AtomicU64::new(0),
+            policy_blocks: AtomicU64::new(0),
+            trifecta_blocks: AtomicU64::new(0),
             upstreams,
             active_requests: DashMap::new(),
             recent_requests: RwLock::new(VecDeque::with_capacity(
@@ -297,6 +324,20 @@ impl TelemetryStore {
 
     pub fn record_hybrid_divert(&self) {
         self.hybrid_diverts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_policy_block(&self, is_trifecta: bool) {
+        self.policy_blocks.fetch_add(1, Ordering::Relaxed);
+        if is_trifecta {
+            self.trifecta_blocks.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_request_policy(&self, id: u64, decision: String, rule: Option<String>) {
+        if let Some(mut req) = self.active_requests.get_mut(&id) {
+            req.policy_decision = Some(decision);
+            req.policy_rule = rule;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -352,6 +393,8 @@ impl TelemetryStore {
             tier0_us,
             vault_us,
             redacted_entities,
+            policy_decision: Some("allow".to_string()),
+            policy_rule: None,
             error: None,
         };
         self.active_requests.insert(id, snap);
@@ -572,6 +615,9 @@ impl TelemetryStore {
 
         if let Some(ref tx) = self.audit_tx {
             let record = AuditRecord {
+                seq: 0,
+                prev_hash: None,
+                entry_hash: None,
                 timestamp: req.finished_at.unwrap_or_else(Utc::now),
                 request_id: req.id,
                 source_addr: req.source_addr.clone(),
@@ -597,6 +643,8 @@ impl TelemetryStore {
                 tier0_us: req.tier0_us,
                 vault_us: req.vault_us,
                 redacted_entities: req.redacted_entities,
+                policy_decision: req.policy_decision.clone(),
+                policy_rule: req.policy_rule.clone(),
                 error,
             };
             let _ = tx.send(record);
@@ -724,6 +772,8 @@ impl TelemetryStore {
             cache_hits: self.cache_hits.load(Ordering::Relaxed),
             cache_misses: self.cache_misses.load(Ordering::Relaxed),
             hybrid_diverts: self.hybrid_diverts.load(Ordering::Relaxed),
+            policy_blocks: self.policy_blocks.load(Ordering::Relaxed),
+            trifecta_blocks: self.trifecta_blocks.load(Ordering::Relaxed),
             avg_decode_tok_s,
             p50_ttft_ms,
             p99_ttft_ms,
@@ -809,6 +859,14 @@ impl TelemetryStore {
         out.push_str("# TYPE aegis_hybrid_diverts_total counter\n");
         out.push_str(&format!("aegis_hybrid_diverts_total {}\n", s.hybrid_diverts));
 
+        out.push_str("# HELP aegis_policy_blocks_total Requests or tool calls blocked by aegis-policy\n");
+        out.push_str("# TYPE aegis_policy_blocks_total counter\n");
+        out.push_str(&format!("aegis_policy_blocks_total {}\n", s.policy_blocks));
+
+        out.push_str("# HELP aegis_trifecta_blocks_total Tool calls blocked by deterministic Lethal Trifecta IFC\n");
+        out.push_str("# TYPE aegis_trifecta_blocks_total counter\n");
+        out.push_str(&format!("aegis_trifecta_blocks_total {}\n", s.trifecta_blocks));
+
         out.push_str("# HELP aegis_upstream_inflight Current in-flight requests per upstream\n");
         out.push_str("# TYPE aegis_upstream_inflight gauge\n");
         for up in &s.upstreams {
@@ -853,19 +911,37 @@ pub fn process_rss_mib() -> f64 {
     }
 }
 
-fn spawn_audit_writer(path: String) -> mpsc::UnboundedSender<AuditRecord> {
+fn spawn_audit_writer(path: String, hash_chain: bool) -> mpsc::UnboundedSender<AuditRecord> {
     let (tx, mut rx) = mpsc::unbounded_channel::<AuditRecord>();
     tokio::spawn(async move {
-        while let Some(record) = rx.recv().await {
+        let (mut next_seq, mut prev_hash) = if hash_chain {
+            resume_chain_state(std::path::Path::new(&path))
+        } else {
+            (1, String::new())
+        };
+
+        while let Some(mut record) = rx.recv().await {
+            if hash_chain {
+                match seal_audit_record(&mut record, next_seq, &prev_hash) {
+                    Ok(new_hash) => {
+                        prev_hash = new_hash;
+                        next_seq += 1;
+                    }
+                    Err(err) => {
+                        tracing::warn!("failed to seal audit record hash-chain: {err}");
+                        continue;
+                    }
+                }
+            }
             if let Ok(line) = serde_json::to_string(&record) {
                 match OpenOptions::new().create(true).append(true).open(&path) {
                     Ok(mut file) => {
                         if let Err(err) = writeln!(file, "{line}") {
-                            warn!("failed to write audit log {path}: {err}");
+                            tracing::warn!("failed to write audit log {path}: {err}");
                         }
                     }
                     Err(err) => {
-                        warn!("failed to open audit log {path}: {err}");
+                        tracing::warn!("failed to open audit log {path}: {err}");
                     }
                 }
             }
