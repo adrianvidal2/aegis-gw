@@ -337,6 +337,22 @@ pub async fn handle_anthropic_messages(
     }
 
     if let Some(block) = policy_block {
+        let blocked_trace = if capture_trace {
+            Some(TraceDiffRecord {
+                request_id: 0,
+                mode: effective_mode.clone(),
+                session_id: session_id.clone(),
+                tier0_us,
+                vault_us,
+                original_prompt: truncate_preview(orig_parts.join("\n"), 16 * 1024),
+                anonymized_prompt: truncate_preview(anon_parts.join("\n"), 16 * 1024),
+                raw_llm_output: format!("[BLOCKED BEFORE UPSTREAM] [{}] {}", block.1, block.2),
+                rehydrated_output: format!("[BLOCKED BEFORE UPSTREAM] [{}] {}", block.1, block.2),
+                redactions: redaction_summaries.clone(),
+            })
+        } else {
+            None
+        };
         return reject_ingress_policy(
             &state,
             &identity,
@@ -349,6 +365,7 @@ pub async fn handle_anthropic_messages(
             vault_us,
             redaction_summaries.len() as u32,
             block,
+            blocked_trace,
         );
     }
 

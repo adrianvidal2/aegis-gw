@@ -186,7 +186,7 @@ pub async fn run_stdio_proxy(
         }
     });
 
-    let _ = tokio::select! {
+    tokio::select! {
         _ = c2s_handle => {},
         _ = s2c_handle => {},
     };

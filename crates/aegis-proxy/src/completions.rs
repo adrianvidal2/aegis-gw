@@ -140,6 +140,22 @@ pub async fn handle_chat_completions(
                 original_prompt_preview = outcome.original_preview;
                 anonymized_prompt_preview = outcome.anonymized_preview;
                 if let Some(block) = outcome.policy_block {
+                    let blocked_trace = if capture_trace {
+                        Some(TraceDiffRecord {
+                            request_id: 0,
+                            mode: effective_mode.clone(),
+                            session_id: session_id.clone(),
+                            tier0_us,
+                            vault_us,
+                            original_prompt: original_prompt_preview,
+                            anonymized_prompt: anonymized_prompt_preview,
+                            raw_llm_output: format!("[BLOCKED BEFORE UPSTREAM] [{}] {}", block.1, block.2),
+                            rehydrated_output: format!("[BLOCKED BEFORE UPSTREAM] [{}] {}", block.1, block.2),
+                            redactions: redaction_summaries.clone(),
+                        })
+                    } else {
+                        None
+                    };
                     return reject_ingress_policy(
                         &state,
                         &identity,
@@ -152,6 +168,7 @@ pub async fn handle_chat_completions(
                         vault_us,
                         redaction_summaries.len() as u32,
                         block,
+                        blocked_trace,
                     );
                 }
             }
@@ -166,6 +183,23 @@ pub async fn handle_chat_completions(
     } else {
         match evaluate_passthrough_ingress(&state, &session_id, &payload).await {
             Ok(Some(block)) => {
+                let blocked_trace = if capture_trace {
+                    let preview = extract_messages_preview(&payload);
+                    Some(TraceDiffRecord {
+                        request_id: 0,
+                        mode: effective_mode.clone(),
+                        session_id: session_id.clone(),
+                        tier0_us: 0,
+                        vault_us: 0,
+                        original_prompt: preview.clone(),
+                        anonymized_prompt: preview,
+                        raw_llm_output: format!("[BLOCKED BEFORE UPSTREAM] [{}] {}", block.1, block.2),
+                        rehydrated_output: format!("[BLOCKED BEFORE UPSTREAM] [{}] {}", block.1, block.2),
+                        redactions: Vec::new(),
+                    })
+                } else {
+                    None
+                };
                 return reject_ingress_policy(
                     &state,
                     &identity,
@@ -178,6 +212,7 @@ pub async fn handle_chat_completions(
                     0,
                     0,
                     block,
+                    blocked_trace,
                 );
             }
             Ok(None) => {}
@@ -1076,6 +1111,7 @@ pub(crate) fn reject_ingress_policy(
     vault_us: u64,
     redacted_count: u32,
     (decision_label, rule, reason): (String, String, String),
+    trace: Option<TraceDiffRecord>,
 ) -> Response {
     let req_id = state.telemetry.next_request_id();
     let overhead_us = ingress_start.elapsed().as_micros() as u64;
@@ -1094,6 +1130,10 @@ pub(crate) fn reject_ingress_policy(
         vault_us,
         redacted_count,
     );
+    if let Some(mut rec) = trace {
+        rec.request_id = req_id;
+        state.telemetry.record_trace_prompt(rec);
+    }
     state
         .telemetry
         .set_request_policy(req_id, decision_label.clone(), Some(rule.clone()));

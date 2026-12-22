@@ -15,6 +15,13 @@ pub struct ToolPinRecord {
     pub pinned_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuarantinedToolRecord {
+    pub server_id: String,
+    pub tool_name: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PinCheckResult {
     PinnedNew { digest: String },
@@ -227,6 +234,41 @@ impl ToolPinRegistry {
                 .then(a.tool_name.cmp(&b.tool_name))
         });
         out
+    }
+
+    pub fn list_quarantined(&self) -> Vec<QuarantinedToolRecord> {
+        let mut out: Vec<QuarantinedToolRecord> = self
+            .quarantined
+            .iter()
+            .map(|e| QuarantinedToolRecord {
+                server_id: e.key().0.clone(),
+                tool_name: e.key().1.clone(),
+                reason: e.value().clone(),
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.server_id
+                .cmp(&b.server_id)
+                .then(a.tool_name.cmp(&b.tool_name))
+        });
+        out
+    }
+
+    /// Operator-controlled unpin & quarantine release (e.g., after verifying a legitimate MCP server upgrade).
+    pub fn unpin(&self, server_id: &str, tool_name: &str) -> bool {
+        let key = (server_id.to_string(), tool_name.to_string());
+        let removed_pin = self.pins.remove(&key).is_some();
+        let removed_q = self.quarantined.remove(&key).is_some();
+        if let Some(owner) = self.name_owners.get(tool_name)
+            && owner.value() == server_id
+        {
+            drop(owner);
+            self.name_owners.remove(tool_name);
+        }
+        if removed_pin {
+            self.persist_if_configured();
+        }
+        removed_pin || removed_q
     }
 }
 

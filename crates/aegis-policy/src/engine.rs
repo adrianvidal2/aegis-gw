@@ -4,7 +4,7 @@ use aegis_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::ifc::{SessionTaintSnapshot, SessionTaintTracker};
+use crate::ifc::{SessionTaintEntry, SessionTaintSnapshot, SessionTaintTracker};
 use crate::unicode::scan_invisible_unicode;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +49,10 @@ impl PolicyEngine {
 
     pub fn session_snapshot(&self, session_id: &str) -> SessionTaintSnapshot {
         self.tracker.snapshot(session_id)
+    }
+
+    pub fn list_sessions(&self, limit: usize) -> Vec<SessionTaintEntry> {
+        self.tracker.list_sessions(limit)
     }
 
     /// Evaluates an incoming text segment (e.g., user prompt or `role: "tool"` / `tool_result` output),
@@ -126,7 +130,13 @@ impl PolicyEngine {
             );
             let taint = self.tracker.snapshot(session_id);
 
-            if sem.tool_poisoning_score >= self.config.tool_poisoning_block_threshold {
+            let is_tool_role = role.eq_ignore_ascii_case("mcp_tool")
+                || role.eq_ignore_ascii_case("tool")
+                || role.eq_ignore_ascii_case("tool_result");
+
+            if is_tool_role
+                && sem.tool_poisoning_score >= self.config.tool_poisoning_block_threshold
+            {
                 let reason = format!(
                     "tool poisoning score {:.2} >= threshold {:.2}",
                     sem.tool_poisoning_score, self.config.tool_poisoning_block_threshold

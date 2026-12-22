@@ -39,6 +39,18 @@ pub struct SessionTaintSnapshot {
     pub max_tool_poisoning_score: f32,
 }
 
+/// Summary row for Control Plane listing of active IFC-tracked sessions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SessionTaintEntry {
+    pub session_id: String,
+    pub max_confidentiality: ConfidentialityLevel,
+    pub tainted_by_untrusted: bool,
+    pub taint_sources: Vec<String>,
+    pub max_injection_score: f32,
+    pub max_tool_poisoning_score: f32,
+    pub lethal_trifecta_armed: bool,
+}
+
 /// Bounded in-RAM session tracker implementing FIDES/CaMeL-inspired Information Flow Control.
 pub struct SessionTaintTracker {
     sessions: DashMap<String, SessionTaintState>,
@@ -143,6 +155,37 @@ impl SessionTaintTracker {
             max_injection_score: entry.max_injection_score,
             max_tool_poisoning_score: entry.max_tool_poisoning_score,
         }
+    }
+
+    pub fn list_sessions(&self, limit: usize) -> Vec<SessionTaintEntry> {
+        let mut out: Vec<SessionTaintEntry> = self
+            .sessions
+            .iter()
+            .filter(|e| e.value().last_access.elapsed() <= self.ttl)
+            .map(|e| {
+                let v = e.value();
+                let armed = v.tainted_by_untrusted
+                    && v.max_confidentiality >= ConfidentialityLevel::Confidential;
+                SessionTaintEntry {
+                    session_id: e.key().clone(),
+                    max_confidentiality: v.max_confidentiality,
+                    tainted_by_untrusted: v.tainted_by_untrusted,
+                    taint_sources: v.taint_sources.clone(),
+                    max_injection_score: v.max_injection_score,
+                    max_tool_poisoning_score: v.max_tool_poisoning_score,
+                    lethal_trifecta_armed: armed,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.lethal_trifecta_armed
+                .cmp(&a.lethal_trifecta_armed)
+                .then(b.max_confidentiality.cmp(&a.max_confidentiality))
+                .then(b.tainted_by_untrusted.cmp(&a.tainted_by_untrusted))
+                .then(a.session_id.cmp(&b.session_id))
+        });
+        out.truncate(limit);
+        out
     }
 
     pub fn evict_expired(&self) -> usize {
