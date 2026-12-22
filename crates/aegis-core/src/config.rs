@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::detector::EntityKind;
 use crate::identity::Priority;
-use crate::policy::{PolicyProfile, ToolPolicyRule, TrifectaAction};
+use crate::policy::{
+    ConfidentialityLevel, IntegrityLevel, PolicyProfile, ToolCapability, ToolPolicyRule,
+    TrifectaAction,
+};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -37,11 +40,179 @@ pub struct AegisConfig {
     #[serde(default)]
     pub anonymizer: AnonymizerConfig,
     #[serde(default)]
+    pub vault: VaultSecretsConfig,
+    #[serde(default)]
     pub policy: PolicyConfig,
+    #[serde(default)]
+    pub mcp: McpConfig,
     #[serde(default)]
     pub upstreams: BTreeMap<String, UpstreamConfig>,
     #[serde(default)]
     pub auth: AuthConfig,
+}
+
+/// Zero-Exposure managed secret broker configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct VaultSecretsConfig {
+    #[serde(default)]
+    pub managed_secrets: Vec<ManagedSecretConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedSecretConfig {
+    /// Opaque synthetic handle exposed to agents/LLMs (e.g. `aegis_sec_github_01`).
+    pub handle: String,
+    /// Environment variable containing the real secret value.
+    #[serde(default)]
+    pub env_source: Option<String>,
+    /// Optional inline value (for local dev/testing only; prefer `env_source` in production).
+    #[serde(default)]
+    pub value: Option<String>,
+    /// MCP server IDs authorized to receive this secret (empty = any server if tool/host match).
+    #[serde(default)]
+    pub allowed_servers: Vec<String>,
+    /// Tool names authorized to receive this secret (empty = any tool on allowed servers).
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    /// Destination hostnames allowed if the tool arguments contain URLs.
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+}
+
+/// MCP Firewall configuration (protects STDIO `mcp-wrap` and Streamable HTTP `/mcp/{server}`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Pin tool schemas cryptographically (BLAKE3) on first `tools/list` (TOFU).
+    #[serde(default = "default_true")]
+    pub pin_tools_on_first_seen: bool,
+    /// Reject/quarantine tools whose description or schema mutates after pinning (anti Rug-Pull).
+    #[serde(default = "default_true")]
+    pub reject_on_pin_mismatch: bool,
+    /// Reject `tools/call` for any tool not previously seen and verified in `tools/list`.
+    #[serde(default = "default_true")]
+    pub reject_unpinned_calls: bool,
+    /// Block server-initiated reverse requests (`sampling/createMessage`, `elicitation/create`) by default.
+    #[serde(default = "default_true")]
+    pub block_server_sampling: bool,
+    /// Block path traversal, sensitive host files (~/.ssh, /etc/shadow, .aws), and SSRF targets in arguments.
+    #[serde(default = "default_true")]
+    pub block_ssrf_and_traversal: bool,
+    /// Maximum allowed byte length of a single tool description (anti context-stuffing / poisoning).
+    #[serde(default = "default_max_tool_desc_bytes")]
+    pub max_tool_description_bytes: usize,
+    /// Anonymize PII/secrets returned inside MCP `tools/call` responses before sending to LLM.
+    #[serde(default = "default_true")]
+    pub anonymize_tool_responses: bool,
+    /// Optional path to persist cryptographic tool pins across restarts.
+    #[serde(default)]
+    pub pins_file: Option<String>,
+    /// Per-server MCP security policies & HTTP upstream URLs.
+    #[serde(default)]
+    pub servers: BTreeMap<String, McpServerConfig>,
+}
+
+fn default_max_tool_desc_bytes() -> usize {
+    4096
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pin_tools_on_first_seen: true,
+            reject_on_pin_mismatch: true,
+            reject_unpinned_calls: true,
+            block_server_sampling: true,
+            block_ssrf_and_traversal: true,
+            max_tool_description_bytes: default_max_tool_desc_bytes(),
+            anonymize_tool_responses: true,
+            pins_file: None,
+            servers: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    /// Upstream HTTP endpoint for Streamable HTTP MCP proxying (`POST /mcp/{server_id}`).
+    #[serde(default)]
+    pub upstream_url: Option<String>,
+    /// Integrity level of data returned by this server (defaults to `untrusted_external`).
+    #[serde(default = "default_untrusted_integrity")]
+    pub trust_level: IntegrityLevel,
+    /// Minimum confidentiality level assigned to data returned by this server.
+    #[serde(default)]
+    pub confidentiality: Option<ConfidentialityLevel>,
+    /// Default capabilities attributed to tools exposed by this server.
+    #[serde(default)]
+    pub capabilities: Vec<ToolCapability>,
+    /// Allow this server to send reverse `sampling/createMessage` requests (default false).
+    #[serde(default)]
+    pub allow_sampling: bool,
+    /// Explicit tool allowlist (empty = allow all clean pinned tools not in `denied_tools`).
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    /// Explicit tool denylist.
+    #[serde(default)]
+    pub denied_tools: Vec<String>,
+    /// Tools on this server that ALWAYS require Human-in-the-Loop approval.
+    #[serde(default)]
+    pub require_hitl_tools: Vec<String>,
+    /// Allowed URL hostnames for egress arguments sent to this server (empty = apply SSRF block only).
+    #[serde(default)]
+    pub allowed_egress_hosts: Vec<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    #[serde(default = "default_mcp_timeout_ms")]
+    pub request_timeout_ms: u64,
+}
+
+fn default_untrusted_integrity() -> IntegrityLevel {
+    IntegrityLevel::UntrustedExternal
+}
+
+fn default_mcp_timeout_ms() -> u64 {
+    60_000
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            upstream_url: None,
+            trust_level: IntegrityLevel::UntrustedExternal,
+            confidentiality: None,
+            capabilities: Vec::new(),
+            allow_sampling: false,
+            allowed_tools: Vec::new(),
+            denied_tools: Vec::new(),
+            require_hitl_tools: Vec::new(),
+            allowed_egress_hosts: Vec::new(),
+            api_key: None,
+            api_key_env: None,
+            request_timeout_ms: default_mcp_timeout_ms(),
+        }
+    }
+}
+
+impl McpServerConfig {
+    pub fn resolved_api_key(&self) -> Option<String> {
+        if let Some(ref k) = self.api_key
+            && !k.is_empty()
+        {
+            return Some(k.clone());
+        }
+        if let Some(ref env_name) = self.api_key_env
+            && let Ok(val) = std::env::var(env_name)
+            && !val.is_empty()
+        {
+            return Some(val);
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +224,9 @@ pub struct PolicyConfig {
     pub enforce_lethal_trifecta: bool,
     #[serde(default)]
     pub trifecta_action: TrifectaAction,
+    /// Timeout in seconds for Human-in-the-Loop (HITL) approval requests (fail-closed on expiry).
+    #[serde(default = "default_hitl_timeout_secs")]
+    pub hitl_timeout_secs: u64,
     /// Block invisible Unicode Tag smuggling (U+E0000..=U+E007F) and BiDi Trojan Source controls.
     #[serde(default = "default_true")]
     pub block_invisible_unicode: bool,
@@ -81,12 +255,17 @@ fn default_max_policy_sessions() -> usize {
     4096
 }
 
+fn default_hitl_timeout_secs() -> u64 {
+    120
+}
+
 impl Default for PolicyConfig {
     fn default() -> Self {
         Self {
             profile: PolicyProfile::default(),
             enforce_lethal_trifecta: true,
             trifecta_action: TrifectaAction::default(),
+            hitl_timeout_secs: default_hitl_timeout_secs(),
             block_invisible_unicode: true,
             injection_block_threshold: default_injection_threshold(),
             tool_poisoning_block_threshold: default_tool_poisoning_threshold(),
@@ -345,7 +524,9 @@ impl Default for AegisConfig {
             telemetry: TelemetryConfig::default(),
             routing: RoutingConfig::default(),
             anonymizer: AnonymizerConfig::default(),
+            vault: VaultSecretsConfig::default(),
             policy: PolicyConfig::default(),
+            mcp: McpConfig::default(),
             upstreams,
             auth: AuthConfig::default(),
         }

@@ -90,6 +90,33 @@ tool_poisoning_block_threshold = 0.80
 # [policy.tools.send_email]
 # capabilities = ["egress"]
 
+# --- Firewall Cognitivo para Servidores MCP (STDIO `aegis-gw mcp-wrap` y HTTP `/mcp/{server_id}`) ---
+[mcp]
+enabled = true
+pin_tools_on_first_seen = true
+reject_on_pin_mismatch = true        # Bloquea ataques Rug-Pull
+reject_unpinned_calls = true         # Impide llamar herramientas no verificadas en tools/list
+block_server_sampling = true         # Bloquea sampling/createMessage inverso del servidor MCP
+block_ssrf_and_traversal = true      # Bloquea ../, ~/.ssh, /etc/shadow, 169.254.169.254, 127.0.0.1
+max_tool_description_bytes = 4096    # Anti context-stuffing / descripciones envenenadas
+anonymize_tool_responses = true      # Anonimiza PII devuelta por MCP antes de entrar al LLM
+# pins_file = "aegis-mcp-pins.json"
+
+# Ejemplo de servidor MCP protegido (HTTP o STDIO):
+# [mcp.servers.github]
+# upstream_url = "http://127.0.0.1:9001/mcp"
+# trust_level = "untrusted_external"
+# allowed_egress_hosts = ["api.github.com"]
+# require_hitl_tools = ["delete_repository"]
+
+# --- Secretos Zero-Exposure (el agente solo ve el handle opaco; Aegis inyecta el secreto en tránsito) ---
+# [[vault.managed_secrets]]
+# handle = "aegis_sec_github_01"
+# env_source = "GITHUB_PAT_REAL"
+# allowed_servers = ["github"]
+# allowed_tools = ["create_issue", "http_request"]
+# allowed_hosts = ["api.github.com"]
+
 # --- Upstreams ---
 [upstreams.basalt-local]
 base_url = "http://127.0.0.1:8080"

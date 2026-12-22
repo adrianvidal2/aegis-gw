@@ -94,6 +94,25 @@ enum Commands {
         #[arg(default_value = "aegis-audit.jsonl")]
         path: PathBuf,
     },
+
+    /// Wrap a local STDIO MCP server behind the Aegis Cognitive MCP Firewall
+    McpWrap {
+        /// Logical server ID matching `[mcp.servers.<id>]` in config
+        #[arg(short, long)]
+        server: String,
+
+        /// Optional TOML configuration file
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+
+        /// Optional session ID for IFC taint tracking
+        #[arg(long, default_value = "stdio-local")]
+        session: String,
+
+        /// Command and arguments of the MCP server to wrap (after `--`)
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -137,6 +156,52 @@ fn main() -> Result<()> {
                         .unwrap_or("unknown integrity error")
                 );
             }
+        }
+        Commands::McpWrap {
+            server,
+            config,
+            session,
+            command,
+        } => {
+            // IMPORTANT: MCP STDIO uses stdout exclusively for JSON-RPC 2.0 frames; log strictly to stderr!
+            init_tracing_stderr();
+            let cfg = match config {
+                Some(path) => AegisConfig::from_file(path)?,
+                None => AegisConfig::default(),
+            };
+            let tier0 = Arc::new(aegis_tier0::Tier0Engine::new(&cfg.anonymizer)?);
+            let vault = Arc::new(aegis_vault::VaultStore::new(&cfg.anonymizer));
+            let secrets = Arc::new(aegis_vault::SecretBroker::from_config(&cfg.vault));
+            let policy = Arc::new(aegis_policy::PolicyEngine::new(cfg.policy.clone()));
+            let hitl = Arc::new(aegis_policy::HitlQueue::new(cfg.policy.hitl_timeout_secs));
+            let firewall = Arc::new(aegis_mcp::McpFirewall::new(
+                cfg.mcp.clone(),
+                tier0,
+                vault,
+                secrets,
+                policy,
+                hitl,
+            )?);
+
+            let (cmd_bin, cmd_args) = command
+                .split_first()
+                .context("mcp-wrap requires a command after `--`")?;
+
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?;
+            let exit_code = rt.block_on(aegis_mcp::run_stdio_proxy(
+                firewall,
+                server,
+                session,
+                cmd_bin.clone(),
+                cmd_args.to_vec(),
+            ))?;
+            if exit_code != 0 {
+                std::process::exit(exit_code);
+            }
+            Ok(())
         }
         Commands::Serve {
             config,
@@ -207,6 +272,16 @@ fn init_tracing() {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,aegis_proxy=info"));
     tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .init();
+}
+
+fn init_tracing_stderr() {
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,aegis_mcp=info"));
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(filter)
         .with_target(false)
         .init();

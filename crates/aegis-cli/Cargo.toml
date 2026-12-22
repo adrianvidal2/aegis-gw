@@ -10,9 +10,13 @@ path = "src/main.rs"
 
 [dependencies]
 aegis-core.workspace = true
+aegis-mcp.workspace = true
+aegis-policy.workspace = true
 aegis-proxy.workspace = true
 aegis-telemetry.workspace = true
+aegis-tier0.workspace = true
 aegis-tui.workspace = true
+aegis-vault.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 futures-util.workspace = true

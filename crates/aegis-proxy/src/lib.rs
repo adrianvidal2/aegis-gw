@@ -1,5 +1,6 @@
 pub mod anthropic;
 pub mod completions;
+pub mod mcp_http;
 pub mod rate_limit;
 pub mod scheduler;
 pub mod span_cache;
@@ -13,10 +14,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aegis_core::AegisConfig;
-use aegis_policy::PolicyEngine;
+use aegis_mcp::McpFirewall;
+use aegis_policy::{HitlDecisionInput, HitlQueue, PolicyEngine};
 use aegis_telemetry::{EventLevel, TelemetryStore};
 use aegis_tier0::Tier0Engine;
-use aegis_vault::VaultStore;
+use aegis_vault::{SecretBroker, VaultStore};
 use anyhow::{Context, Result};
 use axum::Router;
 use axum::extract::{Path, State};
@@ -43,7 +45,10 @@ pub struct GatewayState {
     pub telemetry: Arc<TelemetryStore>,
     pub tier0: Arc<Tier0Engine>,
     pub vault: Arc<VaultStore>,
+    pub secrets: Arc<SecretBroker>,
     pub policy: Arc<PolicyEngine>,
+    pub hitl: Arc<HitlQueue>,
+    pub mcp: Arc<McpFirewall>,
     pub span_cache: Arc<SpanCache>,
     pub rpm_limiter: Arc<RpmLimiter>,
     pub schedulers: BTreeMap<String, Arc<UpstreamScheduler>>,
@@ -57,7 +62,20 @@ impl GatewayState {
             Tier0Engine::new(&config.anonymizer).context("failed to build Tier 0 engine")?,
         );
         let vault = Arc::new(VaultStore::new(&config.anonymizer));
+        let secrets = Arc::new(SecretBroker::from_config(&config.vault));
         let policy = Arc::new(PolicyEngine::new(config.policy.clone()));
+        let hitl = Arc::new(HitlQueue::new(config.policy.hitl_timeout_secs));
+        let mcp = Arc::new(
+            McpFirewall::new(
+                config.mcp.clone(),
+                Arc::clone(&tier0),
+                Arc::clone(&vault),
+                Arc::clone(&secrets),
+                Arc::clone(&policy),
+                Arc::clone(&hitl),
+            )
+            .context("failed to build MCP firewall")?,
+        );
         let span_cache = Arc::new(SpanCache::new(4096));
         let rpm_limiter = Arc::new(RpmLimiter::new());
 
@@ -87,7 +105,10 @@ impl GatewayState {
             telemetry,
             tier0,
             vault,
+            secrets,
             policy,
+            hitl,
+            mcp,
             span_cache,
             rpm_limiter,
             schedulers,
@@ -100,6 +121,7 @@ pub fn build_data_router(state: Arc<GatewayState>) -> Router {
     Router::new()
         .route("/v1/chat/completions", post(handle_chat_completions))
         .route("/v1/messages", post(anthropic::handle_anthropic_messages))
+        .route("/mcp/{server_id}", post(mcp_http::handle_mcp_http))
         .route("/v1/models", get(handle_models))
         .route("/healthz", get(handle_healthz))
         .with_state(state)
@@ -113,6 +135,9 @@ pub fn build_admin_router(state: Arc<GatewayState>) -> Router {
         .route("/_admin/events", get(handle_admin_events))
         .route("/_admin/traces/{id}", get(handle_get_trace))
         .route("/_admin/sessions/{id}/taint", get(handle_get_session_taint))
+        .route("/_admin/hitl/pending", get(handle_hitl_pending))
+        .route("/_admin/hitl/{id}/decide", post(handle_hitl_decide))
+        .route("/_admin/mcp/pins", get(handle_mcp_pins))
         .route("/_admin/playground", post(handle_playground))
         .route("/metrics", get(handle_metrics))
         .route("/healthz", get(handle_healthz))
@@ -245,6 +270,64 @@ async fn handle_get_session_taint(
     (
         StatusCode::OK,
         axum::Json(state.policy.session_snapshot(&session_id)),
+    )
+}
+
+async fn handle_hitl_pending(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        axum::Json(json!({
+            "pending": state.hitl.list_pending()
+        })),
+    )
+}
+
+async fn handle_hitl_decide(
+    State(state): State<Arc<GatewayState>>,
+    Path(id): Path<String>,
+    axum::Json(input): axum::Json<HitlDecisionInput>,
+) -> Response {
+    let approved = input.approved;
+    let operator = input.operator.clone();
+    match state.hitl.decide(&id, input) {
+        Some(item) => {
+            state.telemetry.push_event(
+                EventLevel::Policy,
+                None,
+                format!(
+                    "HITL {} {} by '{}' for {}:{} (rule={})",
+                    item.id,
+                    if approved { "APPROVED" } else { "DENIED" },
+                    operator,
+                    item.server_id,
+                    item.tool_name,
+                    item.rule
+                ),
+            );
+            (
+                StatusCode::OK,
+                axum::Json(json!({
+                    "status": if approved { "approved" } else { "denied" },
+                    "id": item.id,
+                    "tool_name": item.tool_name
+                })),
+            )
+                .into_response()
+        }
+        None => (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"error": "HITL request not found or already resolved/expired"})),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_mcp_pins(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        axum::Json(json!({
+            "pins": state.mcp.pins().list_pins()
+        })),
     )
 }
 
