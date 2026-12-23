@@ -327,6 +327,49 @@ pub struct PolicyConfig {
     /// Explicit per-tool trust levels & capabilities (overrides heuristic classifier).
     #[serde(default)]
     pub tools: BTreeMap<String, ToolPolicyRule>,
+    /// Per-department / per-team security policies, model allowlists, and daily FinOps token budgets.
+    #[serde(default)]
+    pub teams: BTreeMap<String, TeamPolicyConfig>,
+}
+
+/// Per-team policy overrides & FinOps daily token budget.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TeamPolicyConfig {
+    /// Forces gateway mode (`anonymize` / `hybrid`); user cannot downgrade via `X-GW-Mode`.
+    #[serde(default)]
+    pub force_mode: Option<GatewayMode>,
+    /// Additional entity kinds that force diversion to `local_upstream` in `hybrid` mode.
+    #[serde(default)]
+    pub local_only_entities: Vec<EntityKind>,
+    /// Optional model allowlist for this team (empty = all configured models allowed).
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
+    /// Optional tool denylist strictly forbidden for this team.
+    #[serde(default)]
+    pub denied_tools: Vec<String>,
+    /// Override Lethal Trifecta action for this team (e.g. `deny` for clinical or contractors).
+    #[serde(default)]
+    pub trifecta_action: Option<TrifectaAction>,
+    /// Daily UTC token budget (`prompt + completion`). `None` or `Some(0)` = unlimited (still tracked for FinOps).
+    #[serde(default)]
+    pub daily_token_budget: Option<u64>,
+}
+
+impl TeamPolicyConfig {
+    /// Effective finite budget (`None` means unlimited).
+    pub fn finite_budget(&self) -> Option<u64> {
+        self.daily_token_budget.filter(|&b| b > 0)
+    }
+
+    pub fn is_model_allowed(&self, model: &str) -> bool {
+        self.allowed_models.is_empty() || self.allowed_models.iter().any(|m| m == model)
+    }
+
+    pub fn is_tool_denied(&self, tool_name: &str) -> bool {
+        self.denied_tools
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(tool_name))
+    }
 }
 
 fn default_injection_threshold() -> f32 {
@@ -358,6 +401,7 @@ impl Default for PolicyConfig {
             session_ttl_secs: default_vault_ttl_secs(),
             max_sessions: default_max_policy_sessions(),
             tools: BTreeMap::new(),
+            teams: BTreeMap::new(),
         }
     }
 }
@@ -684,12 +728,70 @@ pub struct UpstreamConfig {
     pub api_key_env: Option<String>,
 }
 
+/// Optional enterprise OIDC / JWT verification via cached JWKS (`enabled = false` by default).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OidcConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub issuer: String,
+    #[serde(default)]
+    pub audience: String,
+    #[serde(default)]
+    pub jwks_uri: String,
+    #[serde(default = "default_jwks_refresh_secs")]
+    pub jwks_refresh_secs: u64,
+    #[serde(default = "default_oidc_user_claim")]
+    pub user_claim: String,
+    #[serde(default = "default_oidc_team_claim")]
+    pub team_claim: String,
+    #[serde(default = "default_oidc_roles_claim")]
+    pub roles_claim: String,
+    /// Optional mapping from IdP role/group names to Control Plane RBAC roles (`admin`, `soc_analyst`, `auditor`).
+    #[serde(default)]
+    pub admin_role_map: BTreeMap<String, AdminRole>,
+}
+
+fn default_jwks_refresh_secs() -> u64 {
+    3600
+}
+
+fn default_oidc_user_claim() -> String {
+    "preferred_username".to_string()
+}
+
+fn default_oidc_team_claim() -> String {
+    "department".to_string()
+}
+
+fn default_oidc_roles_claim() -> String {
+    "roles".to_string()
+}
+
+impl Default for OidcConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            issuer: String::new(),
+            audience: String::new(),
+            jwks_uri: String::new(),
+            jwks_refresh_secs: default_jwks_refresh_secs(),
+            user_claim: default_oidc_user_claim(),
+            team_claim: default_oidc_team_claim(),
+            roles_claim: default_oidc_roles_claim(),
+            admin_role_map: BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AuthConfig {
     #[serde(default)]
     pub require_auth: bool,
     #[serde(default)]
     pub keys: Vec<AuthKeyConfig>,
+    #[serde(default)]
+    pub oidc: OidcConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1009,10 +1111,16 @@ impl AegisConfig {
                 k.role == AdminRole::Admin
                     && (k.key.as_deref().is_some_and(|s| !s.is_empty())
                         || k.key_env.as_deref().is_some_and(|s| !s.is_empty()))
-            });
+            }) || (self.auth.oidc.enabled
+                && self
+                    .auth
+                    .oidc
+                    .admin_role_map
+                    .values()
+                    .any(|&r| r == AdminRole::Admin));
             if !has_admin_cred {
                 bail!(
-                    "server.profile = 'production' requires at least one [[admin_auth.keys]] entry with role = 'admin' (key or key_env)"
+                    "server.profile = 'production' requires at least one [[admin_auth.keys]] entry with role = 'admin' (or auth.oidc.admin_role_map admin mapping)"
                 );
             }
             if self.telemetry.inspect_local {
@@ -1027,6 +1135,19 @@ impl AegisConfig {
             }
             if !(up.base_url.starts_with("http://") || up.base_url.starts_with("https://")) {
                 bail!("upstream '{name}': base_url must start with http:// or https://");
+            }
+        }
+        if self.auth.oidc.enabled {
+            if self.auth.oidc.issuer.trim().is_empty() {
+                bail!("auth.oidc.enabled = true requires a non-empty issuer");
+            }
+            if self.auth.oidc.audience.trim().is_empty() {
+                bail!("auth.oidc.enabled = true requires a non-empty audience");
+            }
+            if !(self.auth.oidc.jwks_uri.starts_with("http://")
+                || self.auth.oidc.jwks_uri.starts_with("https://"))
+            {
+                bail!("auth.oidc.jwks_uri must start with http:// or https://");
             }
         }
         if self.telemetry.siem.enabled && self.telemetry.siem.endpoint.trim().is_empty() {

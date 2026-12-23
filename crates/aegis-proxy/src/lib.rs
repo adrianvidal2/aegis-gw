@@ -1,11 +1,13 @@
 pub mod anthropic;
 pub mod completions;
 pub mod mcp_http;
+pub mod oidc;
 pub mod rate_limit;
 pub mod scheduler;
 pub mod span_cache;
 pub mod sse_parser;
 pub mod sse_rehydrate;
+pub mod team_budget;
 pub mod tls;
 
 use std::collections::BTreeMap;
@@ -46,9 +48,11 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::completions::handle_chat_completions;
+use crate::oidc::OidcVerifier;
 use crate::rate_limit::RpmLimiter;
 use crate::scheduler::UpstreamScheduler;
 use crate::span_cache::SpanCache;
+use crate::team_budget::TeamBudgetTracker;
 
 const ADMIN_UI_HTML: &str = include_str!("admin_ui.html");
 
@@ -80,6 +84,8 @@ pub struct GatewayState {
     pub mcp: Arc<McpFirewall>,
     pub span_cache: Arc<SpanCache>,
     pub rpm_limiter: Arc<RpmLimiter>,
+    pub team_budgets: Arc<TeamBudgetTracker>,
+    pub oidc: Arc<OidcVerifier>,
     pub schedulers: BTreeMap<String, Arc<UpstreamScheduler>>,
     pub http_client: reqwest::Client,
 }
@@ -124,6 +130,8 @@ impl GatewayState {
         );
         let span_cache = Arc::new(SpanCache::new(4096));
         let rpm_limiter = Arc::new(RpmLimiter::new());
+        let team_budgets = Arc::new(TeamBudgetTracker::new());
+        let oidc = Arc::new(OidcVerifier::new(config.auth.oidc.clone()));
 
         let mut schedulers = BTreeMap::new();
         for (name, up) in &config.upstreams {
@@ -167,6 +175,8 @@ impl GatewayState {
             mcp,
             span_cache,
             rpm_limiter,
+            team_budgets,
+            oidc,
             schedulers,
             http_client,
         }))
@@ -229,6 +239,7 @@ impl GatewayState {
             tool_poisoning_block_threshold: new_cfg.policy.tool_poisoning_block_threshold,
         };
 
+        self.oidc.reload_config(new_cfg.auth.oidc.clone());
         if let Ok(mut g) = self.live_auth.write() {
             *g = new_cfg.auth;
         }
@@ -288,6 +299,7 @@ pub fn build_admin_router(state: Arc<GatewayState>) -> Router {
         )
         .route("/_admin/audit/verify", get(handle_audit_verify))
         .route("/_admin/compliance/report", get(handle_compliance_report))
+        .route("/_admin/teams/usage", get(handle_teams_usage))
         .route("/_admin/playground", post(handle_playground))
         .route("/_admin/reload", post(handle_admin_reload))
         .route("/metrics", get(handle_metrics))
@@ -377,7 +389,44 @@ async fn admin_auth_middleware(
         return resp;
     };
 
-    let Some(identity) = admin_auth.authenticate(token) else {
+    let identity = if let Some(id) = admin_auth.authenticate(token) {
+        Some(id)
+    } else if state.oidc.is_enabled() && OidcVerifier::looks_like_jwt(token) {
+        match state.oidc.verify_token(token).await {
+            Ok(verified) => {
+                if let Some(role) = verified.admin_role {
+                    Some(AdminIdentity {
+                        user: verified.user,
+                        role,
+                        auth_source: "oidc_jwt".to_string(),
+                    })
+                } else {
+                    state.telemetry.record_admin_audit(
+                        &verified.user,
+                        "oidc_jwt",
+                        "admin:rbac_denied",
+                        &format!("{method} {path}"),
+                        "forbidden",
+                        403,
+                        Some("OIDC token has no mapped Control Plane admin role".to_string()),
+                    );
+                    return (
+                        StatusCode::FORBIDDEN,
+                        axum::Json(json!({
+                            "error": "OIDC identity has no mapped Control Plane role",
+                            "code": 403
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
+    let Some(identity) = identity else {
         state.telemetry.push_event(
             EventLevel::Policy,
             None,
@@ -1286,8 +1335,25 @@ async fn handle_playground(
         .into_response()
 }
 
+async fn handle_teams_usage(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
+    let pol = state.policy.config();
+    let teams = state.team_budgets.snapshot(&pol.teams);
+    (
+        StatusCode::OK,
+        axum::Json(json!({
+            "teams": teams,
+            "budget_exceeded_total": state.team_budgets.budget_exceeded_total(),
+        })),
+    )
+}
+
 async fn handle_metrics(State(state): State<Arc<GatewayState>>) -> Response {
-    let body = state.telemetry.render_prometheus();
+    let mut body = state.telemetry.render_prometheus();
+    body.push_str(
+        &state
+            .team_budgets
+            .render_prometheus_metrics(&state.policy.config().teams),
+    );
     let mut resp = Response::new(axum::body::Body::from(body));
     resp.headers_mut().insert(
         header::CONTENT_TYPE,

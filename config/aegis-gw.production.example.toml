@@ -86,6 +86,19 @@ block_invisible_unicode = true
 injection_block_threshold = 0.85
 tool_poisoning_block_threshold = 0.80
 
+# Políticas y presupuestos diarios por departamento (omitir `daily_token_budget` o poner 0 = ilimitado)
+# [policy.teams.clinical]
+# force_mode = "hybrid"
+# local_only_entities = ["health_data", "dni_es", "iban", "secret_key"]
+# trifecta_action = "deny"
+# # Sin daily_token_budget -> presupuesto ilimitado con seguimiento FinOps en /_admin/teams/usage
+#
+# [policy.teams.contractors]
+# force_mode = "anonymize"
+# allowed_models = ["qwen4"]
+# denied_tools = ["shell_exec", "send_external_email"]
+# daily_token_budget = 250000
+
 [mcp]
 enabled = true
 pin_tools_on_first_seen = true
@@ -107,6 +120,20 @@ models = ["qwen4"]
 
 [auth]
 require_auth = true
+
+# SSO OIDC / JWT opcional vía JWKS (Keycloak, Entra ID, Okta, Google Workspace) — desactivado por defecto
+# [auth.oidc]
+# enabled = false
+# issuer = "https://idp.corp.internal/realms/aegis"
+# audience = "api://aegis-gw"
+# jwks_uri = "https://idp.corp.internal/realms/aegis/protocol/openid-connect/certs"
+# user_claim = "preferred_username"
+# team_claim = "department"
+# roles_claim = "roles"
+# [auth.oidc.admin_role_map]
+# "Aegis.Admin" = "admin"
+# "Aegis.SOC" = "soc_analyst"
+# "Aegis.Auditor" = "auditor"
 
 [[auth.keys]]
 key_env = "AEGIS_CLIENT_API_KEY"

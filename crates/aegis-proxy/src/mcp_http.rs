@@ -38,7 +38,7 @@ pub async fn handle_mcp_http(
     }
 
     let (identity, needs_async_peer_lookup, key_priority, _max_tokens_cap, key_rpm_limit) =
-        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)) {
+        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };

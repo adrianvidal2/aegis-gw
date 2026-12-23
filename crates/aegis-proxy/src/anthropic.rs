@@ -19,8 +19,9 @@ use zeroize::Zeroizing;
 
 use crate::GatewayState;
 use crate::completions::{
-    attach_aegis_headers, json_error, parse_mode_header, policy_blocked_error,
-    reject_ingress_policy, resolve_identity_fast, resolve_session_id, truncate_preview,
+    attach_aegis_headers, enforce_team_ingress_policy, json_error, parse_mode_header,
+    policy_blocked_error, reject_ingress_policy, resolve_identity_fast, resolve_session_id,
+    truncate_preview,
 };
 use crate::scheduler::SchedulerError;
 
@@ -37,7 +38,7 @@ pub async fn handle_anthropic_messages(
     let ingress_start = Instant::now();
 
     let (identity, needs_async_peer_lookup, key_priority, key_max_tokens_cap, key_rpm_limit) =
-        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)) {
+        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -90,11 +91,17 @@ pub async fn handle_anthropic_messages(
         .and_then(Priority::from_header_str)
         .unwrap_or(key_priority);
 
-    let effective_mode = headers
+    let requested_mode = headers
         .get("x-gw-mode")
         .and_then(|v| v.to_str().ok())
         .and_then(parse_mode_header)
         .unwrap_or_else(|| state.config.routing.default_mode.clone());
+
+    let (effective_mode, team_policy) =
+        match enforce_team_ingress_policy(&state, &identity, &model, requested_mode) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
 
     let session_id = resolve_session_id(&headers, &identity, &payload);
 
@@ -380,7 +387,12 @@ pub async fn handle_anthropic_messages(
         && upstream_name != state.config.routing.local_upstream
         && let Some(trigger_kind) = detected_kinds
             .iter()
-            .find(|k| state.config.routing.local_only_entities.contains(k))
+            .find(|k| {
+                state.config.routing.local_only_entities.contains(k)
+                    || team_policy
+                        .as_ref()
+                        .is_some_and(|tp| tp.local_only_entities.contains(k))
+            })
         && let Some(local_cfg) = state.config.upstreams.get(&state.config.routing.local_upstream)
     {
         let prev_up = upstream_name.clone();
@@ -772,6 +784,12 @@ pub async fn handle_anthropic_messages(
         state
             .telemetry
             .update_trace_response(req_id, raw_text, rehydrated_text);
+    }
+
+    if let Some(ref team) = identity.team {
+        state
+            .team_budgets
+            .record_tokens(team, in_toks.saturating_add(out_toks));
     }
 
     state.telemetry.finish_request(

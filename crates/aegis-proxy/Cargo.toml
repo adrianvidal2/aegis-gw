@@ -22,7 +22,9 @@ futures-util.workspace = true
 http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+jsonwebtoken.workspace = true
 reqwest.workspace = true
+ring.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true
@@ -37,5 +39,6 @@ x509-parser.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 rcgen = "0.13"
 toml.workspace = true

@@ -34,6 +34,7 @@ impl Priority {
 #[serde(rename_all = "snake_case")]
 pub enum AuthSource {
     ApiKey,
+    OidcJwt,
     MtlsCert,
     TrustedHeader,
     LocalProcUid,
@@ -44,6 +45,7 @@ impl AuthSource {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::ApiKey => "api_key",
+            Self::OidcJwt => "oidc_jwt",
             Self::MtlsCert => "mtls_cert",
             Self::TrustedHeader => "trusted_header",
             Self::LocalProcUid => "local_proc_uid",

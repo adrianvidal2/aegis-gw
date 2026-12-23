@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use aegis_core::{
     AuthSource, ClientIdentity, EntityKind, GatewayMode, MtlsPeerIdentity, PolicyDecision, Priority,
-    SemanticReport,
+    SemanticReport, TeamPolicyConfig,
 };
 use aegis_telemetry::{
     AlertEvent, EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord,
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::GatewayState;
+use crate::oidc::OidcVerifier;
 use crate::scheduler::SchedulerError;
 use crate::sse_parser::SseStreamInspector;
 use crate::sse_rehydrate::SseRehydratorPipe;
@@ -34,7 +35,7 @@ pub async fn handle_chat_completions(
     let ingress_start = Instant::now();
 
     let (identity, needs_async_peer_lookup, key_priority, key_max_tokens_cap, key_rpm_limit) =
-        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)) {
+        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -89,12 +90,18 @@ pub async fn handle_chat_completions(
         .and_then(Priority::from_header_str)
         .unwrap_or(key_priority);
 
-    // Effective mode: X-GW-Mode header overrides default_mode
-    let effective_mode = headers
+    // Effective mode: X-GW-Mode header overrides default_mode, unless team policy forces a mode
+    let requested_mode = headers
         .get("x-gw-mode")
         .and_then(|v| v.to_str().ok())
         .and_then(parse_mode_header)
         .unwrap_or_else(|| state.config.routing.default_mode.clone());
+
+    let (effective_mode, team_policy) =
+        match enforce_team_ingress_policy(&state, &identity, &model, requested_mode) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
 
     let session_id = resolve_session_id(&headers, &identity, &payload);
 
@@ -240,9 +247,12 @@ pub async fn handle_chat_completions(
 
     if effective_mode == GatewayMode::Hybrid
         && upstream_name != state.config.routing.local_upstream
-        && let Some(trigger_kind) = detected_kinds
-            .iter()
-            .find(|k| state.config.routing.local_only_entities.contains(k))
+        && let Some(trigger_kind) = detected_kinds.iter().find(|k| {
+            state.config.routing.local_only_entities.contains(k)
+                || team_policy
+                    .as_ref()
+                    .is_some_and(|tp| tp.local_only_entities.contains(k))
+        })
         && let Some(local_cfg) = state.config.upstreams.get(&state.config.routing.local_upstream)
     {
         let prev_up = upstream_name.clone();
@@ -496,6 +506,8 @@ pub async fn handle_chat_completions(
 
     if is_sse {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        let team_budgets = Arc::clone(&state.team_budgets);
+        let team_for_stream = identity.team.clone();
         let telemetry = Arc::clone(&state.telemetry);
         let policy = Arc::clone(&state.policy);
         let session_for_stream = session_id.clone();
@@ -637,6 +649,9 @@ pub async fn handle_chat_completions(
             } else {
                 (status.as_u16(), RequestPhase::Completed, None)
             };
+            if let Some(ref t) = team_for_stream {
+                team_budgets.record_tokens(t, pt.saturating_add(ct));
+            }
             telemetry.finish_request(
                 req_id,
                 final_status,
@@ -697,6 +712,7 @@ pub async fn handle_chat_completions(
             &state,
             &session_id,
             !rehydrate_pairs.is_empty(),
+            team_policy.as_ref(),
         )
     } else {
         (raw_resp_bytes, String::new(), String::new(), None)
@@ -757,6 +773,12 @@ pub async fn handle_chat_completions(
     } else {
         Some(format!("upstream returned HTTP {}", status.as_u16()))
     };
+
+    if let Some(ref team) = identity.team {
+        state
+            .team_budgets
+            .record_tokens(team, pt.saturating_add(ct));
+    }
 
     state.telemetry.finish_request(
         req_id,
@@ -1275,6 +1297,7 @@ fn rehydrate_and_guard_non_stream_json(
     state: &GatewayState,
     session_id: &str,
     do_rehydrate: bool,
+    team_policy: Option<&TeamPolicyConfig>,
 ) -> (Bytes, String, String, Option<(String, String, String)>) {
     let Ok(mut val) = serde_json::from_slice::<Value>(raw_bytes) else {
         return (
@@ -1336,6 +1359,16 @@ fn rehydrate_and_guard_non_stream_json(
                                 .and_then(Value::as_str)
                                 .unwrap_or("");
                             if !name.is_empty() {
+                                if let Some(tp) = team_policy
+                                    && tp.is_tool_denied(&name)
+                                {
+                                    policy_block = Some((
+                                        "deny".to_string(),
+                                        "team_policy:denied_tool".to_string(),
+                                        format!("tool '{name}' is denied by team security policy"),
+                                    ));
+                                    break;
+                                }
                                 let verdict =
                                     state.policy.evaluate_tool_call(session_id, &name, args_str);
                                 if verdict.decision.is_blocking() && policy_block.is_none() {
@@ -1440,10 +1473,72 @@ fn extract_non_stream_usage(bytes: &[u8]) -> (u64, u64, u64, u64) {
     (pt, ct, rt, ot)
 }
 
-/// Zero-blocking identity resolution on the critical hot path (< 10 μs).
-/// Uses lock-free `DashMap` peer cache on loopback; returns `needs_async_peer_lookup = true`
-/// on cache miss so `/proc/<pid>/fd` scanning runs in background parallel to Basalt prefill.
-pub(crate) fn resolve_identity_fast(
+/// Enforces per-department daily token budget (unlimited when `None`/`0`),
+/// model allowlist, and forced gateway mode.
+pub(crate) fn enforce_team_ingress_policy(
+    state: &GatewayState,
+    identity: &ClientIdentity,
+    model: &str,
+    requested_mode: GatewayMode,
+) -> Result<(GatewayMode, Option<TeamPolicyConfig>), Response> {
+    let Some(ref team) = identity.team else {
+        return Ok((requested_mode, None));
+    };
+    let pol = state.policy.config();
+    let Some(tp) = pol.teams.get(team).cloned() else {
+        return Ok((requested_mode, None));
+    };
+
+    if let Err((used, limit)) = state.team_budgets.check_budget(team, tp.finite_budget()) {
+        state.telemetry.push_event(
+            EventLevel::Policy,
+            None,
+            format!("Team '{team}' exceeded daily token budget ({used}/{limit})"),
+        );
+        state.telemetry.record_admin_audit(
+            &identity.display_actor(),
+            identity.auth_source.as_str(),
+            "team_policy:daily_budget_exceeded",
+            team,
+            "rate_limited",
+            429,
+            Some(format!("used={used} limit={limit}")),
+        );
+        return Err(json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("team '{team}' exceeded daily token budget ({used}/{limit} tokens)"),
+        ));
+    }
+
+    if !tp.is_model_allowed(model) {
+        state.telemetry.push_event(
+            EventLevel::Policy,
+            None,
+            format!("Team '{team}' denied model '{model}' (not in allowed_models)"),
+        );
+        state.telemetry.record_admin_audit(
+            &identity.display_actor(),
+            identity.auth_source.as_str(),
+            "team_policy:model_denied",
+            model,
+            "deny",
+            403,
+            Some(format!("team={team}")),
+        );
+        return Err(policy_blocked_error(
+            "team_policy:model_denied",
+            &format!("team '{team}' is not authorized to invoke model '{model}'"),
+            "deny",
+        ));
+    }
+
+    let effective_mode = tp.force_mode.clone().unwrap_or(requested_mode);
+    Ok((effective_mode, Some(tp)))
+}
+
+/// Zero-blocking identity resolution on the critical hot path (< 10 μs for API keys/mTLS/loopback;
+/// cached JWKS verification when optional OIDC JWT is enabled).
+pub(crate) async fn resolve_identity_fast(
     state: &GatewayState,
     peer_addr: SocketAddr,
     headers: &HeaderMap,
@@ -1483,33 +1578,68 @@ pub(crate) fn resolve_identity_fast(
 
     let live_auth = state.current_auth();
 
-    // 1. Check API Key if Authorization: Bearer <token> is provided
+    // 1. Check API Key or optional OIDC JWT if Authorization: Bearer <token> is provided
     let bearer_token = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
         .map(str::trim);
 
-    if let Some(token) = bearer_token
-        && let Some(key_cfg) = live_auth.find_key(token)
-    {
-        return Ok((
-            ClientIdentity {
-                source_ip: peer_addr.ip(),
-                source_port: peer_addr.port(),
-                forwarded_ip,
-                user: key_cfg.user.clone(),
-                team: key_cfg.team.clone(),
-                role: key_cfg.role.clone(),
-                auth_source: AuthSource::ApiKey,
-                local_peer,
-                user_agent,
-            },
-            needs_async_lookup,
-            key_cfg.default_priority,
-            key_cfg.max_tokens_cap,
-            key_cfg.rpm_limit,
-        ));
+    if let Some(token) = bearer_token {
+        if let Some(key_cfg) = live_auth.find_key(token) {
+            return Ok((
+                ClientIdentity {
+                    source_ip: peer_addr.ip(),
+                    source_port: peer_addr.port(),
+                    forwarded_ip,
+                    user: key_cfg.user.clone(),
+                    team: key_cfg.team.clone(),
+                    role: key_cfg.role.clone(),
+                    auth_source: AuthSource::ApiKey,
+                    local_peer,
+                    user_agent,
+                },
+                needs_async_lookup,
+                key_cfg.default_priority,
+                key_cfg.max_tokens_cap,
+                key_cfg.rpm_limit,
+            ));
+        }
+
+        if state.oidc.is_enabled() && OidcVerifier::looks_like_jwt(token) {
+            match state.oidc.verify_token(token).await {
+                Ok(verified) => {
+                    let role = verified
+                        .admin_role
+                        .map(|r| r.as_str().to_string())
+                        .or_else(|| verified.roles.first().cloned())
+                        .unwrap_or_else(|| "oidc_user".to_string());
+                    return Ok((
+                        ClientIdentity {
+                            source_ip: peer_addr.ip(),
+                            source_port: peer_addr.port(),
+                            forwarded_ip,
+                            user: verified.user,
+                            team: verified.team,
+                            role,
+                            auth_source: AuthSource::OidcJwt,
+                            local_peer,
+                            user_agent,
+                        },
+                        false,
+                        Priority::Normal,
+                        None,
+                        None,
+                    ));
+                }
+                Err(err) => {
+                    return Err(json_error(
+                        StatusCode::UNAUTHORIZED,
+                        format!("invalid OIDC JWT: {err}"),
+                    ));
+                }
+            }
+        }
     }
 
     // 1b. Verified mutual TLS (mTLS) X.509 client certificate identity
