@@ -4,7 +4,7 @@
 
 Diseñado para proteger despliegues corporativos de LLMs y agentes **MCP** (OpenAI, Anthropic y motores locales como **Basalt** sobre NVIDIA Blackwell `sm_120`) consumiendo **`0 MiB de VRAM`**, **`< 1 ms` de overhead con caché BLAKE3** y **`~11.8 ms p50`** en inferencia neuronal **Selective-INT8** en CPU.
 
-> Especificación completa de arquitectura: [docs/DESIGN_V2.md](docs/DESIGN_V2.md) · Benchmarks internos: [docs/BENCHMARK_TIER1.md](docs/BENCHMARK_TIER1.md) · Auditoría ciega externa (`v5`): [docs/EXTERNAL_BENCHMARK_V5.json](docs/EXTERNAL_BENCHMARK_V5.json)
+> Especificación completa de arquitectura: [docs/DESIGN_V2.md](docs/DESIGN_V2.md) · Benchmarks internos: [docs/BENCHMARK_TIER1.md](docs/BENCHMARK_TIER1.md) · Auditoría ciega externa (`v5`): [docs/EXTERNAL_BENCHMARK_V5.json](docs/EXTERNAL_BENCHMARK_V5.json) · Paper IEEE: [English PDF](paper/aegis_gw_ieee.pdf) / [Español PDF](paper/aegis_gw_ieee_es.pdf)
 
 ---
 
