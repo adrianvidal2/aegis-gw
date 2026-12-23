@@ -30,6 +30,7 @@ from transformers import AutoConfig, AutoModel, AutoTokenizer, get_cosine_schedu
 
 BACKBONES = {
     "mmbert": "jhu-clsp/mmBERT-small",
+    "mmbert-base": "jhu-clsp/mmBERT-base",
     "xlmr": "FacebookAI/xlm-roberta-base",
     "eurobert": "EuroBERT/EuroBERT-210m",
 }
@@ -358,12 +359,15 @@ def main() -> None:
     parser.add_argument("--label-smoothing", type=float, default=0.05)
     parser.add_argument("--dropout", type=float, default=0.20)
     parser.add_argument("--weight-decay", type=float, default=0.03)
+    parser.add_argument("--grad-accum", type=int, default=1)
+    parser.add_argument("--mcp-loss-weight", type=float, default=1.8)
+    parser.add_argument("--model-tag", type=str, default="v5")
     args = parser.parse_args()
 
     backbone_id = BACKBONES[args.backbone]
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
-    print(f"Training Aegis-Encoder-v3 | backbone={backbone_id} | device={device} | bf16={use_bf16} | max_len={args.max_len}")
+    print(f"Training Aegis-Encoder-{args.model_tag} | backbone={backbone_id} | device={device} | bf16={use_bf16} | max_len={args.max_len} | grad_accum={args.grad_accum}")
 
     if args.train_file and args.val_file:
         train_rows = load_jsonl(args.train_file)
@@ -400,7 +404,7 @@ def main() -> None:
         ]
     )
 
-    total_steps = len(train_loader) * args.epochs
+    total_steps = (len(train_loader) // max(1, args.grad_accum)) * args.epochs
     scheduler = get_cosine_schedule_with_warmup(optimizer, int(total_steps * 0.10), total_steps)
 
     # Boost HEALTH (GDPR Art. 9) slightly while keeping other entity weights gentle to suppress FPs
@@ -419,8 +423,8 @@ def main() -> None:
     for epoch in range(1, args.epochs + 1):
         model.train()
         running_loss = 0.0
-        for batch in train_loader:
-            optimizer.zero_grad(set_to_none=True)
+        optimizer.zero_grad(set_to_none=True)
+        for step, batch in enumerate(train_loader, start=1):
             ids = batch["input_ids"].to(device, non_blocking=True)
             mask = batch["attention_mask"].to(device, non_blocking=True)
             ner_y = batch["ner_labels"].to(device, non_blocking=True)
@@ -435,13 +439,16 @@ def main() -> None:
                 if (inj_y != -100).any():
                     loss = loss + 1.0 * cls_ce(inj_l, inj_y)
                 if (pois_y != -100).any():
-                    loss = loss + 1.2 * cls_ce(pois_l, pois_y)
+                    loss = loss + args.mcp_loss_weight * cls_ce(pois_l, pois_y)
+                scaled_loss = loss / max(1, args.grad_accum)
 
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
-            scheduler.step()
+            scaled_loss.backward()
             running_loss += float(loss.item())
+            if step % max(1, args.grad_accum) == 0 or step == len(train_loader):
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                optimizer.step()
+                scheduler.step()
+                optimizer.zero_grad(set_to_none=True)
 
         val_m = evaluate(model, val_loader, device, use_bf16)
         avg_loss = running_loss / max(1, len(train_loader))
@@ -474,7 +481,7 @@ def main() -> None:
 
     tokenizer.save_pretrained(args.output_dir)
     meta = {
-        "model_version": f"aegis-encoder-v4-{args.backbone}-sel-int8",
+        "model_version": f"aegis-encoder-{args.model_tag}-{args.backbone}-sel-int8",
         "max_seq_len": 512,
         "max_window_chars": 1500,
         "stride_chars": 1250,

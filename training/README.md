@@ -1,6 +1,6 @@
-# `training/` — Pipeline Deep-Tech de Entrenamiento en Blackwell (`sm_120`)
+# `training/` — Pipeline Deep-Tech de Entrenamiento y Destilación en Blackwell (`sm_120`)
 
-Pipeline reproducible para generar datos sintéticos bilingües (ES/EN), entrenar **`Aegis-Encoder-v1`** (3 cabezas simultáneas: **NER Europeo/GDPR**, **XPIA / Prompt Injection** y **MCP Tool Poisoning**) en tu GPU **RTX 5070 Ti (`12 GiB VRAM, sm_120`)**, calibrar temperaturas y exportar un modelo **ONNX INT8** listo para `crates/aegis-tier1` con **0 MiB de VRAM en inferencia**.
+Pipeline reproducible y comercialmente limpio (`Apache-2.0` / `MIT` / `CC-BY-4.0`, cero datasets NC) para construir datasets cero-fugas (*Group-Split*), entrenar **`Aegis-Encoder-v5-distilled`** (3 cabezas simultáneas: **NER Europeo/Clínico GDPR Art. 9**, **XPIA / Prompt Injection** y **MCP Tool Poisoning**) en NVIDIA RTX 5070 Ti (`12 GiB VRAM, sm_120`), destilar de Teacher `307M` (`mmBERT-base`) a Student `140M` (`mmBERT-small`), calibrar temperaturas y exportar a **Selective Mixed-Precision INT8 ONNX** (`171.9 MiB`, **`0 MiB VRAM` en inferencia CPU**).
 
 ## Contrato ONNX ABI (`aegis-encoder-v1`)
 - **Entradas:** `input_ids: int64[batch, seq_len]`, `attention_mask: int64[batch, seq_len]`
@@ -16,51 +16,56 @@ cd training
 uv venv .venv --python 3.12
 source .venv/bin/activate
 uv pip install --index-url https://download.pytorch.org/whl/cu128 torch
-uv pip install transformers accelerate onnx onnxruntime scikit-learn numpy httpx
+uv pip install transformers accelerate datasets onnx onnxruntime scikit-learn numpy httpx
 ```
 
-## 2. Generar dataset sintético ES/EN (Offline o amplificado con Basalt local a 0 €)
+## 2. Construir el corpus `v5` cero-fugas (Group-Split, licencias comerciales)
+
+Integra fuentes comerciales (`MEDDOCAN` ES clínico, `Nemotron-PII`, `Gretel Finance ES/EN`, `safe-guard`, `neuralchemy`, `deepset`, `jackhhao`, `NotInject one+two`) junto a bloques contrastivos quirúrgicos (prerrequisitos falsos MCP, JSON tool-response XPIA y hard-negatives multi-trigger), verificando **0 duplicados** y **0 solapamiento de `group_id`** entre `train` y `val`.
 
 ```bash
-# Modo rápido determinista + mutaciones (8.000 muestras en < 3 segundos)
-python generate_synthetic_dataset.py --out data/aegis_multitask.jsonl --count 8000
-
-# O amplificado con tu LLM local en Basalt (127.0.0.1:8080)
-python generate_synthetic_dataset.py \
-  --out data/aegis_multitask_basalt.jsonl \
-  --count 12000 \
-  --basalt-url http://127.0.0.1:8080/v1/chat/completions \
-  --model qwen4 \
-  --llm-samples 2000
+.venv/bin/python -u build_production_dataset.py --out-dir data/v5 --seed 42
 ```
 
-## 3. Entrenar `Aegis-Encoder-v1` en Blackwell (bf16 + gradient checkpointing)
+## 3. Entrenamiento Teacher `307M` + Destilación KL a Student `140M`
 
 ```bash
-# Opción A: mmBERT-small (ModernBERT multilingüe nativo, 140M params, máxima velocidad CPU INT8)
-python train_aegis_encoder.py \
-  --backbone mmbert \
-  --dataset data/aegis_multitask.jsonl \
-  --output-dir checkpoints/mmbert-v1 \
-  --epochs 3 \
-  --batch-size 16
+# Etapa 1: Teacher mmBERT-base (307M, bf16 + gradient checkpointing)
+.venv/bin/python -u train_aegis_encoder.py \
+  --backbone mmbert-base \
+  --train-file data/v5/train.jsonl \
+  --val-file data/v5/val.jsonl \
+  --output-dir checkpoints/mmbert-base-v5-teacher \
+  --epochs 3 --batch-size 16 --grad-accum 2 --lr 3e-5 \
+  --max-len 384 --mcp-loss-weight 1.8 --model-tag v5-teacher
 
-# Opción B: XLM-RoBERTa-base (o EuroBERT-210m con transformers 4.x)
-python train_aegis_encoder.py \
-  --backbone xlmr \
-  --dataset data/aegis_multitask.jsonl \
-  --output-dir checkpoints/xlmr-v1 \
-  --epochs 3 \
-  --batch-size 16
+# Etapa 2: Destilación KL multi-tarea (T=2.0, alpha=0.50) -> Student mmBERT-small (140M)
+.venv/bin/python -u distill_aegis_encoder.py \
+  --teacher-dir checkpoints/mmbert-base-v5-teacher \
+  --student-backbone mmbert \
+  --train-file data/v5/train.jsonl \
+  --val-file data/v5/val.jsonl \
+  --output-dir checkpoints/mmbert-v5-distilled \
+  --epochs 3 --batch-size 24 --grad-accum 1 --lr 4e-5 \
+  --max-len 384 --temp 2.0 --alpha 0.50 --mcp-loss-weight 1.8
 ```
 
-## 4. Exportar a ONNX INT8 + Benchmark CPU (0 MiB VRAM)
+## 4. Exportación Selective Mixed-Precision INT8 + Auditoría Ciega Externa
+
+`export_onnx_int8.py` excluye automáticamente las proyecciones GeGLU/Attention `Wo` y cabezas de salida sensibles a *outliers* en ModernBERT, preservando precisión FP32 en CPU (`0 MiB VRAM`):
 
 ```bash
-python export_onnx_int8.py \
-  --checkpoint checkpoints/eurobert-v1 \
-  --out-dir ../models/aegis-encoder-v1 \
-  --threads 3
+.venv/bin/python -u export_onnx_int8.py \
+  --checkpoint checkpoints/mmbert-v5-distilled \
+  --out-dir ../models/aegis-encoder-v5 \
+  --threads 3 \
+  --model-version aegis-encoder-v5-distilled-mmbert-sel-int8
+
+# Batería ciega externa (MEDDOCAN test, Gretel test, Lakera Gandalf, SPML, InjecAgent, NotInject_three, MCPTox AAAI-26)
+.venv/bin/python -u eval_external_benchmarks.py \
+  --model-dir ../models/aegis-encoder-v5 \
+  --threads 6 \
+  --json-out ../docs/EXTERNAL_BENCHMARK_V5.json
 ```
 
-Después activa `[semantic]` en tu `aegis-gw.toml` apuntando a `models/aegis-encoder-v1/aegis-encoder-v1-int8.onnx`, `tokenizer.json` y `aegis_model_meta.json`.
+Después activa `[semantic]` en tu `aegis-gw.toml` apuntando a `models/aegis-encoder-v5/aegis-encoder-v1-int8.onnx`, `tokenizer.json` y `aegis_model_meta.json`.

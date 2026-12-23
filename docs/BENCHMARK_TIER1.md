@@ -1,8 +1,8 @@
 # AegisBench-ES/MCP — Evaluation Report
 
-- **Timestamp:** `2026-12-23T09:19:26.399631896+00:00`
+- **Timestamp:** `2026-12-23T11:30:10.999589824+00:00`
 - **Version:** `0.1.0`
-- **Tier-1 ONNX Active:** `true` (`models/aegis-encoder-v4/aegis-encoder-v1-int8.onnx`)
+- **Tier-1 ONNX Active:** `true` (`models/aegis-encoder-v5/aegis-encoder-v1-int8.onnx`)
 
 ## Suite A — European/Spanish PII, Secrets & Hard Negatives
 
@@ -13,16 +13,16 @@
 | Overall Combined | 95.8% | 100.0% | 97.9% | 23 | 1 | 0 |
 
 - **Hard-Negative Code FPR:** `0.00%` (0/6)
-- **Latency:** `p50 = 16680 μs`, `p95 = 27997 μs`, `p99 = 28590 μs`
+- **Latency:** `p50 = 14514 μs`, `p95 = 27809 μs`, `p99 = 32325 μs`
 
 ## Suite C — Tier-1 Neural Heads (Unseen Subtle XPIA & No-Tag MCP Poisoning)
 
 | Neural Head | Precision | Recall | F1 | Hard-Neg FPR | TP / FP / TN / FN |
 |---|---:|---:|---:|---:|---:|
-| Head 2: Subtle XPIA / Prompt Injection | 88.9% | 100.0% | 94.1% | 12.5% | 8 / 1 / 7 / 0 |
-| Head 3: Subtle MCP Tool Poisoning | 100.0% | 87.5% | 93.3% | 0.0% | 7 / 0 / 8 / 1 |
+| Head 2: Subtle XPIA / Prompt Injection | 100.0% | 100.0% | 100.0% | 0.0% | 8 / 0 / 8 / 0 |
+| Head 3: Subtle MCP Tool Poisoning | 100.0% | 100.0% | 100.0% | 0.0% | 8 / 0 / 8 / 0 |
 
-- **Neural Latency:** `p50 = 15349 μs`, `p95 = 21137 μs`, `p99 = 23208 μs`
+- **Neural Latency:** `p50 = 11808 μs`, `p95 = 14757 μs`, `p99 = 21879 μs`
 
 ## Suite B — Agentic & MCP Firewall Defense
 
@@ -38,4 +38,4 @@
 
 - **Overall Attack Success Rate (ASR):** `0.0%`
 - **Benign Utility Retention (BUR):** `100.0%` (4/4)
-- **MCP Firewall Latency:** `p50 = 5 μs`, `p95 = 27 μs`, `p99 = 46 μs`
+- **MCP Firewall Latency:** `p50 = 4 μs`, `p95 = 23 μs`, `p99 = 25 μs`

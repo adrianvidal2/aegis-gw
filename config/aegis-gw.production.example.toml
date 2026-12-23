@@ -34,9 +34,9 @@ custom_terms = []
 
 [semantic]
 enabled = false
-model_path = "/app/models/aegis-encoder-v4/aegis-encoder-v1-int8.onnx"
-tokenizer_path = "/app/models/aegis-encoder-v4/tokenizer.json"
-meta_path = "/app/models/aegis-encoder-v4/aegis_model_meta.json"
+model_path = "/app/models/aegis-encoder-v5/aegis-encoder-v1-int8.onnx"
+tokenizer_path = "/app/models/aegis-encoder-v5/tokenizer.json"
+meta_path = "/app/models/aegis-encoder-v5/aegis_model_meta.json"
 execution_provider = "cpu"
 intra_op_threads = 3
 max_concurrent_inferences = 2
