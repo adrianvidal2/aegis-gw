@@ -173,3 +173,14 @@ require_auth = false
 # default_priority = "low"
 # max_tokens_cap = 4096
 # rpm_limit = 30
+
+# --- Autenticación y RBAC del Plano de Control (/_ui, /_admin/*, /metrics) ---
+# En perfil "dev" es opcional (require_auth = false). En "production" es OBLIGATORIO (fail-closed).
+[admin_auth]
+require_auth = false
+allow_metrics_unauthenticated = false
+
+# [[admin_auth.keys]]
+# key_env = "AEGIS_ADMIN_KEY"   # o `key = "..."` en local
+# user = "adrian"
+# role = "admin"                # "admin" | "soc_analyst" | "auditor"

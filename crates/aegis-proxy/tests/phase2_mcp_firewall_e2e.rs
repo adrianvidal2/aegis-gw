@@ -396,7 +396,8 @@ async fn e2e_mcp_http_firewall_attacks_zero_exposure_secrets_hitl_and_audit() {
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
     let report = verify_audit_file(&audit_path).unwrap();
     assert!(report.valid, "MCP audit hash-chain invalid: {report:?}");
-    assert_eq!(report.verified_chained_records, 9);
+    // 9 MCP interactions + 1 immutable Control Plane HITL decision record
+    assert_eq!(report.verified_chained_records, 10);
 
     let _ = std::fs::remove_file(&audit_path);
 }

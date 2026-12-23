@@ -355,6 +355,7 @@ async fn e2e_hybrid_divert_blake3_cache_and_rpm_limit() {
     );
     cfg.auth.keys.push(AuthKeyConfig {
         key: "agw_test_rpm".to_string(),
+        key_env: None,
         user: "tester".to_string(),
         team: Some("secops".to_string()),
         role: "dev".to_string(),

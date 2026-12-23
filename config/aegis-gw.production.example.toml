@@ -76,10 +76,30 @@ models = ["qwen4"]
 require_auth = true
 
 [[auth.keys]]
-key = "REPLACE_WITH_STRONG_RANDOM_API_KEY"
+key_env = "AEGIS_CLIENT_API_KEY"
 user = "prod-app"
 team = "engineering"
 role = "service"
 default_priority = "normal"
 max_tokens_cap = 8192
 rpm_limit = 60
+
+# Autenticación RBAC obligatoria del Plano de Control (fail-closed en profile = "production")
+[admin_auth]
+require_auth = true
+allow_metrics_unauthenticated = false
+
+[[admin_auth.keys]]
+key_env = "AEGIS_ADMIN_KEY"
+user = "secops-admin"
+role = "admin"
+
+[[admin_auth.keys]]
+key_env = "AEGIS_SOC_KEY"
+user = "soc-analyst"
+role = "soc_analyst"
+
+[[admin_auth.keys]]
+key_env = "AEGIS_AUDITOR_KEY"
+user = "dpo-auditor"
+role = "auditor"

@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::detector::EntityKind;
-use crate::identity::Priority;
+use crate::identity::{AdminIdentity, AdminRole, Priority};
 use crate::policy::{
     ConfidentialityLevel, IntegrityLevel, PolicyProfile, ToolCapability, ToolPolicyRule,
     TrifectaAction,
@@ -51,6 +51,8 @@ pub struct AegisConfig {
     pub upstreams: BTreeMap<String, UpstreamConfig>,
     #[serde(default)]
     pub auth: AuthConfig,
+    #[serde(default)]
+    pub admin_auth: AdminAuthConfig,
 }
 
 /// Tier-1 local neural semantic detector configuration (ONNX INT8 via `ort`, 0 MiB VRAM by default).
@@ -485,7 +487,10 @@ pub struct AuthConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthKeyConfig {
+    #[serde(default)]
     pub key: String,
+    #[serde(default)]
+    pub key_env: Option<String>,
     pub user: String,
     #[serde(default)]
     pub team: Option<String>,
@@ -497,6 +502,79 @@ pub struct AuthKeyConfig {
     pub max_tokens_cap: Option<u32>,
     #[serde(default)]
     pub rpm_limit: Option<u32>,
+}
+
+impl AuthKeyConfig {
+    pub fn resolved_key(&self) -> Option<String> {
+        if !self.key.is_empty() {
+            return Some(self.key.clone());
+        }
+        if let Some(ref env_name) = self.key_env
+            && let Ok(val) = std::env::var(env_name)
+            && !val.is_empty()
+        {
+            return Some(val);
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AdminAuthConfig {
+    /// Require Bearer / X-Aegis-Admin-Key authentication on Control Plane (`/_admin/*`).
+    /// Mandatory (`true`, fail-closed) when `server.profile = "production"`.
+    #[serde(default)]
+    pub require_auth: bool,
+    /// Allow unauthenticated `GET /metrics` scraping (e.g. from private Prometheus sidecar).
+    #[serde(default)]
+    pub allow_metrics_unauthenticated: bool,
+    /// Configured Control Plane operators with RBAC roles (`admin`, `soc_analyst`, `auditor`).
+    #[serde(default)]
+    pub keys: Vec<AdminKeyConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminKeyConfig {
+    /// Inline secret key (for dev/test; prefer `key_env` in production).
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Environment variable holding the secret key (recommended for production).
+    #[serde(default)]
+    pub key_env: Option<String>,
+    pub user: String,
+    #[serde(default)]
+    pub role: AdminRole,
+}
+
+impl AdminKeyConfig {
+    pub fn resolved_key(&self) -> Option<String> {
+        if let Some(ref k) = self.key
+            && !k.is_empty()
+        {
+            return Some(k.clone());
+        }
+        if let Some(ref env_name) = self.key_env
+            && let Ok(val) = std::env::var(env_name)
+            && !val.is_empty()
+        {
+            return Some(val);
+        }
+        None
+    }
+}
+
+/// Constant-time secret equality using fixed-width 32-byte BLAKE3 digests (no length or prefix timing leak).
+pub fn constant_time_secret_eq(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let da = blake3::hash(a.as_bytes());
+    let db = blake3::hash(b.as_bytes());
+    let mut diff = 0u8;
+    for (&x, &y) in da.as_bytes().iter().zip(db.as_bytes().iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn default_data_bind() -> SocketAddr {
@@ -612,6 +690,7 @@ impl Default for AegisConfig {
             mcp: McpConfig::default(),
             upstreams,
             auth: AuthConfig::default(),
+            admin_auth: AdminAuthConfig::default(),
         }
     }
 }
@@ -670,6 +749,21 @@ impl AegisConfig {
                     "server.profile = 'production' requires auth.require_auth = true (fail-closed)"
                 );
             }
+            if !self.admin_auth.require_auth {
+                bail!(
+                    "server.profile = 'production' requires admin_auth.require_auth = true (Control Plane RBAC fail-closed)"
+                );
+            }
+            let has_admin_cred = self.admin_auth.keys.iter().any(|k| {
+                k.role == AdminRole::Admin
+                    && (k.key.as_deref().is_some_and(|s| !s.is_empty())
+                        || k.key_env.as_deref().is_some_and(|s| !s.is_empty()))
+            });
+            if !has_admin_cred {
+                bail!(
+                    "server.profile = 'production' requires at least one [[admin_auth.keys]] entry with role = 'admin' (key or key_env)"
+                );
+            }
             if self.telemetry.inspect_local {
                 bail!(
                     "server.profile = 'production' requires telemetry.inspect_local = false (zero plaintext prompt retention)"
@@ -702,7 +796,35 @@ impl AegisConfig {
     }
 
     pub fn find_auth_key(&self, token: &str) -> Option<&AuthKeyConfig> {
-        self.auth.keys.iter().find(|k| k.key == token)
+        let mut matched: Option<&AuthKeyConfig> = None;
+        for k in &self.auth.keys {
+            if let Some(secret) = k.resolved_key()
+                && constant_time_secret_eq(&secret, token)
+            {
+                matched = Some(k);
+            }
+        }
+        matched
+    }
+
+    pub fn authenticate_admin(&self, token: &str) -> Option<AdminIdentity> {
+        let mut matched: Option<AdminIdentity> = None;
+        for k in &self.admin_auth.keys {
+            if let Some(secret) = k.resolved_key()
+                && constant_time_secret_eq(&secret, token)
+            {
+                matched = Some(AdminIdentity {
+                    user: k.user.clone(),
+                    role: k.role,
+                    auth_source: if k.key_env.is_some() {
+                        "admin_key_env".to_string()
+                    } else {
+                        "admin_key".to_string()
+                    },
+                });
+            }
+        }
+        matched
     }
 }
 
@@ -729,17 +851,62 @@ mod tests {
     }
 
     #[test]
-    fn production_profile_enforces_auth_and_disables_inspect_local() {
+    fn production_profile_enforces_auth_rbac_and_disables_inspect_local() {
         let mut cfg = AegisConfig::default();
         cfg.server.profile = ServerProfile::Production;
         // Fails when require_auth is false
         assert!(cfg.validate().is_err());
 
         cfg.auth.require_auth = true;
+        // Fails when admin_auth.require_auth is false
+        assert!(cfg.validate().is_err());
+
+        cfg.admin_auth.require_auth = true;
+        // Fails when no admin-role key exists
+        assert!(cfg.validate().is_err());
+
+        cfg.admin_auth.keys.push(AdminKeyConfig {
+            key: None,
+            key_env: Some("AEGIS_ADMIN_KEY".to_string()),
+            user: "secops-lead".to_string(),
+            role: AdminRole::Admin,
+        });
         // Still fails while inspect_local is true
         assert!(cfg.validate().is_err());
 
         cfg.telemetry.inspect_local = false;
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn constant_time_admin_auth_matches_roles_cleanly() {
+        let mut cfg = AegisConfig::default();
+        cfg.admin_auth.require_auth = true;
+        cfg.admin_auth.keys.push(AdminKeyConfig {
+            key: Some("adm_secret_01".to_string()),
+            key_env: None,
+            user: "adrian".to_string(),
+            role: AdminRole::Admin,
+        });
+        cfg.admin_auth.keys.push(AdminKeyConfig {
+            key: Some("aud_secret_01".to_string()),
+            key_env: None,
+            user: "dpo".to_string(),
+            role: AdminRole::Auditor,
+        });
+
+        let a = cfg.authenticate_admin("adm_secret_01").expect("admin match");
+        assert_eq!(a.user, "adrian");
+        assert_eq!(a.role, AdminRole::Admin);
+        assert!(a.role.can_mutate_pins());
+
+        let d = cfg.authenticate_admin("aud_secret_01").expect("auditor match");
+        assert_eq!(d.user, "dpo");
+        assert_eq!(d.role, AdminRole::Auditor);
+        assert!(!d.role.can_decide_hitl());
+        assert!(!d.role.can_mutate_pins());
+
+        assert!(cfg.authenticate_admin("wrong").is_none());
+        assert!(cfg.authenticate_admin("").is_none());
     }
 }

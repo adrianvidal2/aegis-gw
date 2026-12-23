@@ -52,6 +52,10 @@ enum Commands {
         /// Refresh interval in milliseconds
         #[arg(long, default_value_t = 250)]
         refresh_ms: u64,
+
+        /// Control Plane Bearer admin key (or set AEGIS_ADMIN_KEY env var)
+        #[arg(long, env = "AEGIS_ADMIN_KEY")]
+        admin_key: Option<String>,
     },
 
     /// Run streaming /v1/chat/completions benchmark against aegis-gw (and optionally Basalt direct)
@@ -287,11 +291,12 @@ fn main() -> Result<()> {
         Commands::Top {
             admin_url,
             refresh_ms,
+            admin_key,
         } => {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            rt.block_on(aegis_tui::run_tui(admin_url, refresh_ms))
+            rt.block_on(aegis_tui::run_tui(admin_url, refresh_ms, admin_key))
         }
         Commands::Bench {
             target,

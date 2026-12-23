@@ -50,6 +50,54 @@ impl AuthSource {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminRole {
+    Admin,
+    SocAnalyst,
+    #[default]
+    Auditor,
+}
+
+impl AdminRole {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::SocAnalyst => "soc_analyst",
+            Self::Auditor => "auditor",
+        }
+    }
+
+    pub fn can_read(&self) -> bool {
+        true
+    }
+
+    pub fn can_use_playground(&self) -> bool {
+        matches!(self, Self::Admin | Self::SocAnalyst)
+    }
+
+    pub fn can_decide_hitl(&self) -> bool {
+        matches!(self, Self::Admin | Self::SocAnalyst)
+    }
+
+    pub fn can_mutate_pins(&self) -> bool {
+        matches!(self, Self::Admin)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdminIdentity {
+    pub user: String,
+    pub role: AdminRole,
+    pub auth_source: String,
+}
+
+impl AdminIdentity {
+    pub fn display_actor(&self) -> String {
+        format!("{} ({})", self.user, self.role.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocalPeerInfo {
     pub uid: u32,

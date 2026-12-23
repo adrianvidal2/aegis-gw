@@ -660,6 +660,57 @@ impl TelemetryStore {
         self.broadcast_snapshot();
     }
 
+    /// Appends an immutable Control Plane governance action (HITL decision, MCP unpin, auth failure)
+    /// directly into the BLAKE3 hash-chained audit ledger with zero plaintext PII.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_admin_audit(
+        &self,
+        actor: &str,
+        auth_source: &str,
+        action: &str,
+        target: &str,
+        outcome: &str,
+        status_code: u16,
+        detail: Option<String>,
+    ) {
+        if let Some(ref tx) = self.audit_tx {
+            let record = AuditRecord {
+                seq: 0,
+                prev_hash: None,
+                entry_hash: None,
+                timestamp: Utc::now(),
+                request_id: 0,
+                source_addr: "control-plane".to_string(),
+                user: actor.to_string(),
+                auth_source: auth_source.to_string(),
+                process_name: None,
+                pid: None,
+                upstream: "control-plane".to_string(),
+                model: target.to_string(),
+                mode: GatewayMode::Passthrough,
+                priority: Priority::High,
+                stream: false,
+                status_code,
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                reasoning_tokens: 0,
+                output_tokens: 0,
+                queue_wait_ms: 0,
+                ttft_ms: None,
+                total_ms: 0,
+                decode_tok_s: None,
+                gateway_overhead_us: 0,
+                tier0_us: 0,
+                vault_us: 0,
+                redacted_entities: 0,
+                policy_decision: Some(outcome.to_string()),
+                policy_rule: Some(action.to_string()),
+                error: detail,
+            };
+            let _ = tx.send(record);
+        }
+    }
+
     pub fn push_event(&self, level: EventLevel, request_id: Option<u64>, message: String) {
         let ev = ControlEvent {
             timestamp: Utc::now(),

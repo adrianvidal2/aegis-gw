@@ -13,7 +13,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aegis_core::{AegisConfig, NoopSemanticDetector, SemanticDetector};
+use aegis_core::{
+    AdminIdentity, AdminRole, AegisConfig, NoopSemanticDetector, SemanticDetector,
+};
 use aegis_mcp::McpFirewall;
 use aegis_policy::{HitlDecisionInput, HitlQueue, PolicyEngine, scan_invisible_unicode};
 use aegis_telemetry::{EventLevel, TelemetryStore, verify_audit_file};
@@ -22,8 +24,9 @@ use aegis_tier1::{OnnxSemanticDetector, merge_tier0_and_tier1_spans};
 use aegis_vault::{SecretBroker, VaultStore};
 use anyhow::{Context, Result};
 use axum::Router;
-use axum::extract::{Path, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{Extension, Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, post};
@@ -140,9 +143,8 @@ pub fn build_data_router(state: Arc<GatewayState>) -> Router {
 }
 
 pub fn build_admin_router(state: Arc<GatewayState>) -> Router {
-    Router::new()
-        .route("/", get(|| async { Redirect::temporary("/_ui") }))
-        .route("/_ui", get(handle_admin_ui))
+    let protected = Router::new()
+        .route("/_admin/me", get(handle_admin_me))
         .route("/_admin/snapshot", get(handle_snapshot))
         .route("/_admin/security/overview", get(handle_security_overview))
         .route("/_admin/events", get(handle_admin_events))
@@ -159,8 +161,197 @@ pub fn build_admin_router(state: Arc<GatewayState>) -> Router {
         .route("/_admin/audit/verify", get(handle_audit_verify))
         .route("/_admin/playground", post(handle_playground))
         .route("/metrics", get(handle_metrics))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            admin_auth_middleware,
+        ));
+
+    Router::new()
+        .route("/", get(|| async { Redirect::temporary("/_ui") }))
+        .route("/_ui", get(handle_admin_ui))
         .route("/healthz", get(handle_healthz))
+        .merge(protected)
         .with_state(state)
+}
+
+fn extract_admin_token(headers: &HeaderMap) -> Option<&str> {
+    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        && let Some(token) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+    {
+        let trimmed = token.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    if let Some(k) = headers.get("x-aegis-admin-key").and_then(|v| v.to_str().ok()) {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    None
+}
+
+async fn admin_auth_middleware(
+    State(state): State<Arc<GatewayState>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path().to_string();
+    let method = req.method().clone();
+
+    if path == "/metrics" && state.config.admin_auth.allow_metrics_unauthenticated {
+        req.extensions_mut().insert(AdminIdentity {
+            user: "prometheus-scraper".to_string(),
+            role: AdminRole::Auditor,
+            auth_source: "metrics_open".to_string(),
+        });
+        return next.run(req).await;
+    }
+
+    if !state.config.admin_auth.require_auth {
+        req.extensions_mut().insert(AdminIdentity {
+            user: "local-dev".to_string(),
+            role: AdminRole::Admin,
+            auth_source: "dev_no_auth".to_string(),
+        });
+        return next.run(req).await;
+    }
+
+    let Some(token) = extract_admin_token(req.headers()) else {
+        state.telemetry.record_admin_audit(
+            "anonymous",
+            "none",
+            "admin:auth_missing",
+            &format!("{method} {path}"),
+            "unauthorized",
+            401,
+            None,
+        );
+        let mut resp = (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({
+                "error": "Control Plane authentication required",
+                "code": 401
+            })),
+        )
+            .into_response();
+        resp.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"aegis-control-plane\""),
+        );
+        return resp;
+    };
+
+    let Some(identity) = state.config.authenticate_admin(token) else {
+        state.telemetry.push_event(
+            EventLevel::Policy,
+            None,
+            format!("Control Plane auth DENIED (invalid key) on {method} {path}"),
+        );
+        state.telemetry.record_admin_audit(
+            "invalid-key",
+            "admin_key",
+            "admin:auth_failed",
+            &format!("{method} {path}"),
+            "unauthorized",
+            401,
+            None,
+        );
+        let mut resp = (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({
+                "error": "Invalid Control Plane credentials",
+                "code": 401
+            })),
+        )
+            .into_response();
+        resp.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"aegis-control-plane\""),
+        );
+        return resp;
+    };
+
+    // Enforce least-privilege RBAC per Control Plane route
+    let required_role: Option<&str> = if method == Method::DELETE && path.starts_with("/_admin/mcp/pins/") {
+        if !identity.role.can_mutate_pins() {
+            Some("admin")
+        } else {
+            None
+        }
+    } else if method == Method::POST && path.starts_with("/_admin/hitl/") && path.ends_with("/decide") {
+        if !identity.role.can_decide_hitl() {
+            Some("admin|soc_analyst")
+        } else {
+            None
+        }
+    } else if method == Method::POST && path == "/_admin/playground" {
+        if !identity.role.can_use_playground() {
+            Some("admin|soc_analyst")
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some(req_role) = required_role {
+        let actor = identity.display_actor();
+        state.telemetry.push_event(
+            EventLevel::Policy,
+            None,
+            format!(
+                "Control Plane RBAC DENIED for '{actor}' on {method} {path} (required={req_role})"
+            ),
+        );
+        state.telemetry.record_admin_audit(
+            &actor,
+            &identity.auth_source,
+            "admin:rbac_denied",
+            &format!("{method} {path}"),
+            "forbidden",
+            403,
+            Some(format!("required={req_role}")),
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({
+                "error": format!("Insufficient role '{}' for {} {} (requires {})", identity.role.as_str(), method, path, req_role),
+                "code": 403,
+                "role": identity.role.as_str(),
+                "required": req_role,
+            })),
+        )
+            .into_response();
+    }
+
+    req.extensions_mut().insert(identity);
+    next.run(req).await
+}
+
+async fn handle_admin_me(
+    State(state): State<Arc<GatewayState>>,
+    Extension(admin): Extension<AdminIdentity>,
+) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        axum::Json(json!({
+            "auth_required": state.config.admin_auth.require_auth,
+            "user": admin.user,
+            "role": admin.role.as_str(),
+            "actor": admin.display_actor(),
+            "auth_source": admin.auth_source,
+            "permissions": {
+                "can_read": admin.role.can_read(),
+                "can_use_playground": admin.role.can_use_playground(),
+                "can_decide_hitl": admin.role.can_decide_hitl(),
+                "can_mutate_pins": admin.role.can_mutate_pins(),
+            }
+        })),
+    )
 }
 
 pub async fn run_servers(config: AegisConfig) -> Result<()> {
@@ -323,6 +514,7 @@ async fn handle_security_overview(State(state): State<Arc<GatewayState>>) -> imp
             "mcp_quarantined_count": quarantined.len(),
             "audit_hash_chain": state.config.telemetry.audit_hash_chain,
             "audit_jsonl_path": state.config.telemetry.audit_jsonl_path.as_deref().unwrap_or(""),
+            "admin_auth_required": state.config.admin_auth.require_auth,
         })),
     )
 }
@@ -357,11 +549,22 @@ async fn handle_hitl_pending(State(state): State<Arc<GatewayState>>) -> impl Int
 
 async fn handle_hitl_decide(
     State(state): State<Arc<GatewayState>>,
+    Extension(admin): Extension<AdminIdentity>,
     Path(id): Path<String>,
-    axum::Json(input): axum::Json<HitlDecisionInput>,
+    axum::Json(mut input): axum::Json<HitlDecisionInput>,
 ) -> Response {
     let approved = input.approved;
-    let operator = input.operator.clone();
+    // Immutable approver attribution: when Control Plane auth is enabled, NEVER trust client-supplied `operator`.
+    let operator = if state.config.admin_auth.require_auth {
+        let verified = admin.display_actor();
+        input.operator = verified.clone();
+        verified
+    } else if input.operator.trim().is_empty() {
+        admin.display_actor()
+    } else {
+        input.operator.clone()
+    };
+    let note_detail = input.note.clone();
     match state.hitl.decide(&id, input) {
         Some(item) => {
             state.telemetry.push_event(
@@ -377,12 +580,25 @@ async fn handle_hitl_decide(
                     item.rule
                 ),
             );
+            state.telemetry.record_admin_audit(
+                &operator,
+                &admin.auth_source,
+                "admin:hitl_decide",
+                &format!("{}:{}", item.server_id, item.tool_name),
+                if approved { "approved" } else { "denied" },
+                200,
+                Some(match note_detail {
+                    Some(n) => format!("hitl_id={} rule={} note={}", item.id, item.rule, n),
+                    None => format!("hitl_id={} rule={}", item.id, item.rule),
+                }),
+            );
             (
                 StatusCode::OK,
                 axum::Json(json!({
                     "status": if approved { "approved" } else { "denied" },
                     "id": item.id,
-                    "tool_name": item.tool_name
+                    "tool_name": item.tool_name,
+                    "decided_by": operator
                 })),
             )
                 .into_response()
@@ -407,13 +623,24 @@ async fn handle_mcp_pins(State(state): State<Arc<GatewayState>>) -> impl IntoRes
 
 async fn handle_mcp_unpin(
     State(state): State<Arc<GatewayState>>,
+    Extension(admin): Extension<AdminIdentity>,
     Path((server_id, tool_name)): Path<(String, String)>,
 ) -> Response {
+    let actor = admin.display_actor();
     if state.mcp.pins().unpin(&server_id, &tool_name) {
         state.telemetry.push_event(
             EventLevel::Policy,
             None,
-            format!("MCP tool unpinned/released by operator: {server_id}:{tool_name}"),
+            format!("MCP tool unpinned/released by '{actor}': {server_id}:{tool_name}"),
+        );
+        state.telemetry.record_admin_audit(
+            &actor,
+            &admin.auth_source,
+            "admin:mcp_unpin",
+            &format!("{server_id}:{tool_name}"),
+            "unpinned",
+            200,
+            None,
         );
         (
             StatusCode::OK,
@@ -421,6 +648,7 @@ async fn handle_mcp_unpin(
                 "status": "unpinned",
                 "server_id": server_id,
                 "tool_name": tool_name,
+                "decided_by": actor,
             })),
         )
             .into_response()

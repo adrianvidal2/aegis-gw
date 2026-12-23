@@ -59,9 +59,23 @@ struct HitlItem {
     timeout_secs: u64,
 }
 
-pub async fn run_tui(admin_url: String, refresh_ms: u64) -> Result<()> {
+pub async fn run_tui(
+    admin_url: String,
+    refresh_ms: u64,
+    admin_key: Option<String>,
+) -> Result<()> {
+    let mut default_headers = reqwest::header::HeaderMap::new();
+    if let Some(ref k) = admin_key {
+        let trimmed = k.trim();
+        if !trimmed.is_empty()
+            && let Ok(val) = reqwest::header::HeaderValue::from_str(&format!("Bearer {trimmed}"))
+        {
+            default_headers.insert(reqwest::header::AUTHORIZATION, val);
+        }
+    }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
+        .default_headers(default_headers)
         .build()?;
     let base_url = admin_url.trim_end_matches('/').to_string();
 
@@ -111,6 +125,12 @@ async fn tui_loop(
                     }
                     Err(e) => last_err = Some(format!("JSON decode error: {e}")),
                 },
+                Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
+                    last_err = Some(
+                        "HTTP 401 Unauthorized — pass `--admin-key <KEY>` or export AEGIS_ADMIN_KEY"
+                            .to_string(),
+                    );
+                }
                 Ok(resp) => last_err = Some(format!("HTTP {}", resp.status())),
                 Err(e) => last_err = Some(format!("Cannot reach {snapshot_url}: {e}")),
             }
