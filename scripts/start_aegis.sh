@@ -51,11 +51,11 @@ if [[ ! -f "$CONFIG" && "$DEMO_MODE" -eq 0 ]]; then
   cp "${ROOT_DIR}/config/aegis-gw.example.toml" "$CONFIG"
   sed -i 's/^default_mode = "passthrough"/default_mode = "anonymize"/' "$CONFIG"
   sed -i 's/^trifecta_action = "deny"/trifecta_action = "require_hitl"/' "$CONFIG"
-  if [[ -f "${ROOT_DIR}/models/aegis-encoder-v3.1/aegis-encoder-v1-int8.onnx" ]]; then
+  if [[ -f "${ROOT_DIR}/models/aegis-encoder-v4/aegis-encoder-v1-int8.onnx" ]]; then
     sed -i 's/^enabled = false/enabled = true/' "$CONFIG"
-    echo "[aegis] Tier-1 ONNX Aegis-Encoder-v3.1 detectado -> activado en CPU (0 MiB VRAM)."
+    echo "[aegis] Tier-1 ONNX Aegis-Encoder-v4 (Selective-INT8) detectado -> activado en CPU (0 MiB VRAM)."
   else
-    echo "[aegis] Modelo local v3.1 no encontrado; arrancando con Tier-0 SIMD determinista."
+    echo "[aegis] Modelo local v4 no encontrado; arrancando con Tier-0 SIMD determinista."
   fi
 fi
 
@@ -94,7 +94,7 @@ if [[ "$DEMO_MODE" -eq 1 ]]; then
   DEMO_CFG="$(mktemp /tmp/aegis-demo-XXXXXX.toml)"
   TMP_FILES+=("$DEMO_CFG")
   SEMANTIC_ENABLED="false"
-  if [[ -f "${ROOT_DIR}/models/aegis-encoder-v3.1/aegis-encoder-v1-int8.onnx" ]]; then
+  if [[ -f "${ROOT_DIR}/models/aegis-encoder-v4/aegis-encoder-v1-int8.onnx" ]]; then
     SEMANTIC_ENABLED="true"
   fi
   cat > "$DEMO_CFG" <<EOF
@@ -118,9 +118,9 @@ local_upstream = "demo-llm"
 
 [semantic]
 enabled = ${SEMANTIC_ENABLED}
-model_path = "${ROOT_DIR}/models/aegis-encoder-v3.1/aegis-encoder-v1-int8.onnx"
-tokenizer_path = "${ROOT_DIR}/models/aegis-encoder-v3.1/tokenizer.json"
-meta_path = "${ROOT_DIR}/models/aegis-encoder-v3.1/aegis_model_meta.json"
+model_path = "${ROOT_DIR}/models/aegis-encoder-v4/aegis-encoder-v1-int8.onnx"
+tokenizer_path = "${ROOT_DIR}/models/aegis-encoder-v4/tokenizer.json"
+meta_path = "${ROOT_DIR}/models/aegis-encoder-v4/aegis_model_meta.json"
 intra_op_threads = 3
 
 [policy]

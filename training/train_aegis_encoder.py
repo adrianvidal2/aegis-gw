@@ -403,8 +403,11 @@ def main() -> None:
     total_steps = len(train_loader) * args.epochs
     scheduler = get_cosine_schedule_with_warmup(optimizer, int(total_steps * 0.10), total_steps)
 
-    # Gentle entity weighting to keep NER recall high while suppressing false positive hallucinations
-    ner_weights = torch.tensor([0.85] + [1.15] * (len(NER_LABELS) - 1), device=device)
+    # Boost HEALTH (GDPR Art. 9) slightly while keeping other entity weights gentle to suppress FPs
+    ner_weights = torch.tensor(
+        [0.85, 1.15, 1.15, 1.15, 1.15, 1.15, 1.15, 1.45, 1.45, 1.15, 1.15],
+        device=device,
+    )
     ner_ce = nn.CrossEntropyLoss(weight=ner_weights, ignore_index=-100, label_smoothing=args.label_smoothing)
     cls_ce = nn.CrossEntropyLoss(ignore_index=-100, label_smoothing=args.label_smoothing)
 
@@ -471,7 +474,7 @@ def main() -> None:
 
     tokenizer.save_pretrained(args.output_dir)
     meta = {
-        "model_version": f"aegis-encoder-v3.1-{args.backbone}-int8",
+        "model_version": f"aegis-encoder-v4-{args.backbone}-sel-int8",
         "max_seq_len": 512,
         "max_window_chars": 1500,
         "stride_chars": 1250,

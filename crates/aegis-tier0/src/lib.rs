@@ -1,7 +1,7 @@
 pub mod validators;
 
 use std::cmp::Reverse;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use aegis_core::{AnonymizerConfig, EntityKind, Span};
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
@@ -34,6 +34,7 @@ pub struct Tier0Engine {
     email_re: Regex,
     phone_es_re: Regex,
     ipv4_re: Regex,
+    ipv6_re: Regex,
     internal_domain_re: Option<Regex>,
     custom_ac: Option<AhoCorasick>,
     secret_trigger_ac: AhoCorasick,
@@ -43,10 +44,10 @@ impl Tier0Engine {
     pub fn new(cfg: &AnonymizerConfig) -> Result<Self> {
         // All patterns deliberately avoid large `{m,n}` repetitions to keep DFA tables tiny (< 1 MiB)
         let uri_cred_re = Regex::new(
-            r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql)://[^\s:/@]+:[^\s/@]+@[^\s'<>]+",
+            r"(?i)\b(?:https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql)://[^\s:/@]+:[^\s/@]+@[^\s'<>]+",
         )?;
         let known_secret_re = Regex::new(
-            r"\b(?:(?:AKIA|ASIA)[0-9A-Z]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-(?:proj-|ant-[a-z0-9]+-)?[A-Za-z0-9_\-]+|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]+|AIza[0-9A-Za-z\-_]+|xox[baprs]-[0-9A-Za-z\-]+)\b",
+            r"\b(?:(?:AKIA|ASIA)[0-9A-Z]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_\-]+|hf_[A-Za-z0-9]+|npm_[A-Za-z0-9]+|pypi-[A-Za-z0-9_\-]+|whsec_[A-Za-z0-9]+|pplx-[A-Za-z0-9]+|SG\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+|sk-(?:proj-|ant-[a-z0-9]+-)?[A-Za-z0-9_\-]+|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]+|AIza[0-9A-Za-z\-_]+|xox[baprs]-[0-9A-Za-z\-]+)\b",
         )?;
         let jwt_re = Regex::new(r"\beyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b")?;
         let generic_secret_re = Regex::new(
@@ -64,6 +65,7 @@ impl Tier0Engine {
             r"(?:(?:\+|00)34[ \-.]?[6789]\d{2}[ \-.]?\d{3}[ \-.]?\d{3}|\b[67]\d{2}[ \-]\d{3}[ \-]\d{3}\b)",
         )?;
         let ipv4_re = Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?\b")?;
+        let ipv6_re = Regex::new(r"(?i)\b(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):[0-9a-f:]+(?:/\d{1,3})?\b")?;
 
         let internal_domain_re = if cfg.internal_domains.is_empty() {
             None
@@ -116,6 +118,13 @@ impl Tier0Engine {
                 "ghs_",
                 "ghr_",
                 "github_pat_",
+                "glpat-",
+                "hf_",
+                "npm_",
+                "pypi-",
+                "whsec_",
+                "pplx-",
+                "SG.",
                 "sk-",
                 "sk_live_",
                 "sk_test_",
@@ -147,6 +156,7 @@ impl Tier0Engine {
             email_re,
             phone_es_re,
             ipv4_re,
+            ipv6_re,
             internal_domain_re,
             custom_ac,
             secret_trigger_ac,
@@ -165,6 +175,7 @@ impl Tier0Engine {
         let mut digit_count: usize = 0;
         let mut has_at = false;
         let mut has_dot = false;
+        let mut has_colon = false;
         for &b in bytes {
             if b.is_ascii_digit() {
                 digit_count += 1;
@@ -172,6 +183,8 @@ impl Tier0Engine {
                 has_at = true;
             } else if b == b'.' {
                 has_dot = true;
+            } else if b == b':' {
+                has_colon = true;
             }
         }
 
@@ -414,6 +427,28 @@ impl Tier0Engine {
             }
         }
 
+        if has_colon {
+            for m in self.ipv6_re.find_iter(text) {
+                let slice = &text[m.start()..m.end()];
+                let ip_part = slice.split('/').next().unwrap_or(slice);
+                if let Ok(ip) = ip_part.parse::<Ipv6Addr>() {
+                    let seg0 = ip.segments()[0];
+                    let is_ula = (seg0 & 0xfe00) == 0xfc00;
+                    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+                    if is_ula || is_link_local {
+                        push_span(
+                            &mut spans,
+                            m.start(),
+                            m.end(),
+                            EntityKind::PrivateIp,
+                            0.97,
+                            "tier0:ipv6_private",
+                        );
+                    }
+                }
+            }
+        }
+
         // 4. Custom client dictionary (word-boundary enforced)
         if let Some(ref ac) = self.custom_ac {
             for m in ac.find_iter(text) {
@@ -486,6 +521,24 @@ fn is_valid_known_secret(s: &str) -> bool {
     }
     if s.starts_with("github_pat_") {
         return s.len() >= 40;
+    }
+    if s.starts_with("glpat-") {
+        return s.len() >= 24;
+    }
+    if s.starts_with("hf_") || s.starts_with("npm_") {
+        return s.len() >= 34;
+    }
+    if s.starts_with("pypi-") {
+        return s.len() >= 40;
+    }
+    if s.starts_with("whsec_") {
+        return s.len() >= 32;
+    }
+    if s.starts_with("pplx-") {
+        return s.len() >= 36;
+    }
+    if s.starts_with("SG.") {
+        return s.len() >= 50;
     }
     if s.starts_with("sk-") {
         return s.len() >= 23;
@@ -639,12 +692,30 @@ mod tests {
     fn avoids_false_positives_on_hard_negatives() {
         let engine = Tier0Engine::new(&AnonymizerConfig::default()).unwrap();
         let benign = "Commit 9f86d081884c7d659a2feaa0c55ad015, version 1.2.3.4, \
-                      public DNS 8.8.8.8, invalid DNI 12345678A, invalid IBAN ES91 2100 0418 4502 0005 1333, \
+                      public DNS 8.8.8.8, public IPv6 2001:4860:4860::8888, \
+                      URL https://docs.rs/tokio, vars hf_cache npm_config, \
+                      invalid DNI 12345678A, invalid IBAN ES91 2100 0418 4502 0005 1333, \
                       token=PLACEHOLDER_VALUE";
         let spans = engine.scan(benign);
         assert!(
             spans.is_empty(),
             "expected no false positives, got: {spans:?}"
         );
+    }
+
+    #[test]
+    fn detects_modern_saas_tokens_http_uri_creds_and_private_ipv6() {
+        let engine = Tier0Engine::new(&AnonymizerConfig::default()).unwrap();
+        let text = "Connect via https://admin:Sup3rS3cretPass@git.internal/repo using \
+                    glpat-AbCdEf1234567890XyZwVuTs, \
+                    hf_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789, \
+                    npm_9876543210aBcDeFgHiJkLmNoPqRsTuVwXyZ, \
+                    whsec_1a2b3c4d5e6f7g8h9i0jKlMnOpQrStUvWx, \
+                    on ULA host fd12:3456:789a::1 and link-local fe80::1ff:fe23:4567:890a.";
+        let spans = engine.scan(text);
+        let secrets = spans.iter().filter(|s| s.kind == EntityKind::SecretKey).count();
+        let priv_ips = spans.iter().filter(|s| s.kind == EntityKind::PrivateIp).count();
+        assert_eq!(secrets, 5, "expected 5 secrets, got: {spans:?}");
+        assert_eq!(priv_ips, 2, "expected 2 private IPv6s, got: {spans:?}");
     }
 }
