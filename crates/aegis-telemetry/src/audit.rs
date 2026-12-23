@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -189,6 +189,226 @@ pub fn verify_audit_file(path: &Path) -> Result<AuditVerificationReport> {
         failure_line: None,
         failure_reason: None,
     })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiFileAuditReport {
+    pub valid: bool,
+    pub files_verified: usize,
+    pub file_paths: Vec<String>,
+    pub total_lines: usize,
+    pub verified_chained_records: usize,
+    pub legacy_unhashed_records: usize,
+    pub last_seq: u64,
+    pub last_hash: Option<String>,
+    pub failure_file: Option<String>,
+    pub failure_line: Option<usize>,
+    pub failure_reason: Option<String>,
+}
+
+fn first_chained_seq(path: &Path) -> u64 {
+    let Ok(file) = File::open(path) else {
+        return u64::MAX;
+    };
+    let reader = BufReader::new(file);
+    for line in reader.lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(rec) = serde_json::from_str::<AuditRecord>(trimmed)
+            && rec.seq > 0
+            && rec.entry_hash.is_some()
+        {
+            return rec.seq;
+        }
+    }
+    u64::MAX
+}
+
+/// Discovers rotated + active `.jsonl` audit segments in `dir` ordered chronologically by starting `seq`.
+pub fn discover_audit_chain_files(dir: &Path, stem_prefix: Option<&str>) -> Result<Vec<PathBuf>> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(dir)
+        .with_context(|| format!("failed to read audit directory {}", dir.display()))?
+    {
+        let entry = entry?;
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            continue;
+        }
+        if let Some(prefix) = stem_prefix {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !(name == format!("{prefix}.jsonl") || name.starts_with(&format!("{prefix}."))) {
+                continue;
+            }
+        }
+        found.push(p);
+    }
+    found.sort_by_key(|p| (first_chained_seq(p), p.clone()));
+    Ok(found)
+}
+
+/// Verifies cryptographic BLAKE3 hash-chain continuity across an ordered sequence of rotated + active files.
+pub fn verify_audit_chain_files(files: &[PathBuf]) -> Result<MultiFileAuditReport> {
+    let mut total_lines = 0usize;
+    let mut verified_chained_records = 0usize;
+    let mut legacy_unhashed_records = 0usize;
+    let mut chain_started = false;
+    let mut expected_seq = 1u64;
+    let mut expected_prev = GENESIS_HASH.to_string();
+    let mut last_seq = 0u64;
+    let mut last_hash: Option<String> = None;
+    let file_paths: Vec<String> = files
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+
+    for path in files {
+        let path_str = path.to_string_lossy().to_string();
+        let file = File::open(path)
+            .with_context(|| format!("failed to open audit ledger {}", path.display()))?;
+        let reader = BufReader::new(file);
+
+        for (idx, line_res) in reader.lines().enumerate() {
+            let line_no = idx + 1;
+            let line = line_res.with_context(|| format!("I/O error reading {path_str}:{line_no}"))?;
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            total_lines += 1;
+
+            let mut record: AuditRecord = match serde_json::from_str(trimmed) {
+                Ok(r) => r,
+                Err(err) => {
+                    return Ok(MultiFileAuditReport {
+                        valid: false,
+                        files_verified: files.len(),
+                        file_paths,
+                        total_lines,
+                        verified_chained_records,
+                        legacy_unhashed_records,
+                        last_seq,
+                        last_hash,
+                        failure_file: Some(path_str),
+                        failure_line: Some(line_no),
+                        failure_reason: Some(format!("invalid JSON record: {err}")),
+                    });
+                }
+            };
+
+            let Some(recorded_hash) = record.entry_hash.clone() else {
+                if chain_started {
+                    return Ok(MultiFileAuditReport {
+                        valid: false,
+                        files_verified: files.len(),
+                        file_paths,
+                        total_lines,
+                        verified_chained_records,
+                        legacy_unhashed_records,
+                        last_seq,
+                        last_hash,
+                        failure_file: Some(path_str),
+                        failure_line: Some(line_no),
+                        failure_reason: Some(
+                            "unhashed record appeared after hash-chain started".to_string(),
+                        ),
+                    });
+                }
+                legacy_unhashed_records += 1;
+                continue;
+            };
+
+            chain_started = true;
+
+            if record.seq != expected_seq {
+                return Ok(MultiFileAuditReport {
+                    valid: false,
+                    files_verified: files.len(),
+                    file_paths,
+                    total_lines,
+                    verified_chained_records,
+                    legacy_unhashed_records,
+                    last_seq,
+                    last_hash,
+                    failure_file: Some(path_str),
+                    failure_line: Some(line_no),
+                    failure_reason: Some(format!(
+                        "sequence gap/mismatch across segments: expected seq={}, found seq={}",
+                        expected_seq, record.seq
+                    )),
+                });
+            }
+
+            if record.prev_hash.as_deref() != Some(expected_prev.as_str()) {
+                return Ok(MultiFileAuditReport {
+                    valid: false,
+                    files_verified: files.len(),
+                    file_paths,
+                    total_lines,
+                    verified_chained_records,
+                    legacy_unhashed_records,
+                    last_seq,
+                    last_hash,
+                    failure_file: Some(path_str),
+                    failure_line: Some(line_no),
+                    failure_reason: Some(format!(
+                        "broken cross-file hash link: expected prev_hash={}, found {:?}",
+                        expected_prev, record.prev_hash
+                    )),
+                });
+            }
+
+            let recomputed = seal_audit_record(&mut record, expected_seq, &expected_prev)?;
+            if recomputed != recorded_hash {
+                return Ok(MultiFileAuditReport {
+                    valid: false,
+                    files_verified: files.len(),
+                    file_paths,
+                    total_lines,
+                    verified_chained_records,
+                    legacy_unhashed_records,
+                    last_seq,
+                    last_hash,
+                    failure_file: Some(path_str),
+                    failure_line: Some(line_no),
+                    failure_reason: Some(format!(
+                        "tampered record detected: expected entry_hash={}, found {}",
+                        recomputed, recorded_hash
+                    )),
+                });
+            }
+
+            verified_chained_records += 1;
+            last_seq = expected_seq;
+            last_hash = Some(recomputed.clone());
+            expected_prev = recomputed;
+            expected_seq += 1;
+        }
+    }
+
+    Ok(MultiFileAuditReport {
+        valid: true,
+        files_verified: files.len(),
+        file_paths,
+        total_lines,
+        verified_chained_records,
+        legacy_unhashed_records,
+        last_seq,
+        last_hash,
+        failure_file: None,
+        failure_line: None,
+        failure_reason: None,
+    })
+}
+
+pub fn verify_audit_directory(dir: &Path, stem_prefix: Option<&str>) -> Result<MultiFileAuditReport> {
+    let files = discover_audit_chain_files(dir, stem_prefix)?;
+    verify_audit_chain_files(&files)
 }
 
 #[cfg(test)]

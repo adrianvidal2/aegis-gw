@@ -7,8 +7,8 @@ use aegis_core::{
     SemanticReport,
 };
 use aegis_telemetry::{
-    EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord, lookup_cached_local_peer,
-    resolve_local_tcp_peer,
+    AlertEvent, EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord,
+    lookup_cached_local_peer, resolve_local_tcp_peer,
 };
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Extension, State};
@@ -1145,6 +1145,21 @@ pub(crate) fn reject_ingress_policy(
         Some(req_id),
         format!("#{req_id} BLOCKED ingress [{rule}]: {reason}"),
     );
+    state.telemetry.emit_alert(AlertEvent {
+        event_kind: if is_trifecta {
+            "lethal_trifecta".to_string()
+        } else {
+            "tier1_attack_blocked".to_string()
+        },
+        severity: "high".to_string(),
+        title: format!("Ingress blocked by {rule}"),
+        summary: format!("Blocked request #{req_id} on model '{model}': {reason}"),
+        session_id: None,
+        actor: Some(identity.display_actor()),
+        rule: Some(rule.clone()),
+        target: Some(model.to_string()),
+        timestamp: chrono::Utc::now(),
+    });
     state.telemetry.finish_request(
         req_id,
         StatusCode::FORBIDDEN.as_u16(),

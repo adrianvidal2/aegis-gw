@@ -22,13 +22,17 @@ use aegis_core::{
 };
 use aegis_mcp::McpFirewall;
 use aegis_policy::{HitlDecisionInput, HitlQueue, PolicyEngine, scan_invisible_unicode};
-use aegis_telemetry::{EventLevel, TelemetryStore, verify_audit_file};
+use aegis_telemetry::{
+    AlertEvent, EventLevel, TelemetryStore, discover_audit_chain_files,
+    generate_compliance_report, render_compliance_markdown, verify_audit_chain_files,
+    verify_audit_file,
+};
 use aegis_tier0::Tier0Engine;
 use aegis_tier1::{OnnxSemanticDetector, merge_tier0_and_tier1_spans};
 use aegis_vault::{SecretBroker, VaultStore};
 use anyhow::{Context, Result, bail};
 use axum::Router;
-use axum::extract::{Extension, Path, Request, State};
+use axum::extract::{Extension, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -283,6 +287,7 @@ pub fn build_admin_router(state: Arc<GatewayState>) -> Router {
             delete(handle_mcp_unpin),
         )
         .route("/_admin/audit/verify", get(handle_audit_verify))
+        .route("/_admin/compliance/report", get(handle_compliance_report))
         .route("/_admin/playground", post(handle_playground))
         .route("/_admin/reload", post(handle_admin_reload))
         .route("/metrics", get(handle_metrics))
@@ -387,6 +392,17 @@ async fn admin_auth_middleware(
             401,
             None,
         );
+        state.telemetry.emit_alert(AlertEvent {
+            event_kind: "admin_auth_failed".to_string(),
+            severity: "high".to_string(),
+            title: "Control Plane authentication failure".to_string(),
+            summary: format!("Rejected invalid Control Plane key on {method} {path}"),
+            session_id: None,
+            actor: Some("invalid-key".to_string()),
+            rule: Some("admin:auth_failed".to_string()),
+            target: Some(format!("{method} {path}")),
+            timestamp: chrono::Utc::now(),
+        });
         let mut resp = (
             StatusCode::UNAUTHORIZED,
             axum::Json(json!({
@@ -1029,6 +1045,7 @@ async fn handle_audit_verify(State(state): State<Arc<GatewayState>>) -> Response
                 "exists": false,
                 "valid": true,
                 "path": path_str,
+                "files_verified": 0,
                 "total_lines": 0,
                 "verified_chained_records": 0,
                 "legacy_unhashed_records": 0,
@@ -1039,12 +1056,48 @@ async fn handle_audit_verify(State(state): State<Arc<GatewayState>>) -> Response
         )
             .into_response();
     }
+    let multi_files = {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let stem = path.file_stem().and_then(|s| s.to_str());
+        discover_audit_chain_files(dir, stem).unwrap_or_default()
+    };
+    if multi_files.len() > 1 {
+        return match verify_audit_chain_files(&multi_files) {
+            Ok(rep) => (
+                StatusCode::OK,
+                axum::Json(json!({
+                    "exists": true,
+                    "path": path_str,
+                    "files_verified": rep.files_verified,
+                    "valid": rep.valid,
+                    "total_lines": rep.total_lines,
+                    "verified_chained_records": rep.verified_chained_records,
+                    "legacy_unhashed_records": rep.legacy_unhashed_records,
+                    "last_seq": rep.last_seq,
+                    "last_hash": rep.last_hash,
+                    "failure_file": rep.failure_file,
+                    "failure_line": rep.failure_line,
+                    "failure_reason": rep.failure_reason,
+                })),
+            )
+                .into_response(),
+            Err(err) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(json!({"valid": false, "error": err.to_string()})),
+            )
+                .into_response(),
+        };
+    }
     match verify_audit_file(path) {
         Ok(rep) => (
             StatusCode::OK,
             axum::Json(json!({
                 "exists": true,
                 "path": path_str,
+                "files_verified": 1,
                 "valid": rep.valid,
                 "total_lines": rep.total_lines,
                 "verified_chained_records": rep.verified_chained_records,
@@ -1059,6 +1112,52 @@ async fn handle_audit_verify(State(state): State<Arc<GatewayState>>) -> Response
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             axum::Json(json!({"valid": false, "error": err.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ComplianceQuery {
+    #[serde(default = "default_compliance_format")]
+    format: String,
+}
+
+fn default_compliance_format() -> String {
+    "json".to_string()
+}
+
+async fn handle_compliance_report(
+    State(state): State<Arc<GatewayState>>,
+    Query(q): Query<ComplianceQuery>,
+) -> Response {
+    let audit_path = state
+        .config
+        .telemetry
+        .audit_jsonl_path
+        .as_deref()
+        .unwrap_or("aegis-audit.jsonl");
+    match generate_compliance_report(std::path::Path::new(audit_path)) {
+        Ok(rep) => {
+            if q.format.eq_ignore_ascii_case("markdown") || q.format.eq_ignore_ascii_case("md") {
+                let md = render_compliance_markdown(&rep);
+                let mut resp = Response::new(axum::body::Body::from(md));
+                resp.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/markdown; charset=utf-8"),
+                );
+                resp.headers_mut().insert(
+                    header::CONTENT_DISPOSITION,
+                    HeaderValue::from_static("attachment; filename=\"aegis-compliance-report.md\""),
+                );
+                resp
+            } else {
+                (StatusCode::OK, axum::Json(rep)).into_response()
+            }
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(json!({"error": err.to_string()})),
         )
             .into_response(),
     }

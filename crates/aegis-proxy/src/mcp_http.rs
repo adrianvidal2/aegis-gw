@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use aegis_core::{GatewayMode, MtlsPeerIdentity};
 use aegis_mcp::{McpInterceptOutcome, McpServerOutcome};
-use aegis_telemetry::{EventLevel, RequestPhase, resolve_local_tcp_peer};
+use aegis_telemetry::{AlertEvent, EventLevel, RequestPhase, resolve_local_tcp_peer};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Extension, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -159,6 +159,24 @@ pub async fn handle_mcp_http(
                 Some(req_id),
                 format!("#{req_id} BLOCKED MCP [{rule}]: {reason}"),
             );
+            let event_kind = if is_trifecta {
+                "lethal_trifecta"
+            } else if rule.contains("rug_pull") || rule.contains("pin") {
+                "mcp_rug_pull"
+            } else {
+                "tier1_attack_blocked"
+            };
+            state.telemetry.emit_alert(AlertEvent {
+                event_kind: event_kind.to_string(),
+                severity: "critical".to_string(),
+                title: format!("MCP Firewall blocked [{rule}] on server '{server_id}'"),
+                summary: reason.clone(),
+                session_id: Some(session_id.clone()),
+                actor: Some(identity.display_actor()),
+                rule: Some(rule.clone()),
+                target: Some(server_id.clone()),
+                timestamp: chrono::Utc::now(),
+            });
             state.telemetry.finish_request(
                 req_id,
                 StatusCode::FORBIDDEN.as_u16(),

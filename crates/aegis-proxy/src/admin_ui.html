@@ -508,7 +508,10 @@
     <div class="card">
       <h3 class="section-title">
         <span>Verificador Criptográfico de Cadena de Auditoría (BLAKE3 Tamper-Evident Ledger)</span>
-        <button onclick="verifyAudit()">Verificar Cadena Ahora</button>
+        <div style="display:flex; gap:8px;">
+          <button class="ghost" onclick="downloadComplianceReport()">Exportar Informe DPO (RGPD / AI Act)</button>
+          <button onclick="verifyAudit()">Verificar Cadena Ahora</button>
+        </div>
       </h3>
       <div class="sub" style="margin-bottom:12px;">
         Comprueba en tiempo real que ningún registro en <code>aegis-audit.jsonl</code> ha sido alterado, borrado o reordenado desde el bloque génesis (EU AI Act Art. 12 / NIS2 / DORA).
@@ -927,6 +930,25 @@
       document.getElementById('pgResult').style.display = 'grid';
       document.getElementById('pgAnon').textContent = d.anonymized;
       document.getElementById('pgReh').textContent = d.rehydrated;
+    }
+
+    async function downloadComplianceReport() {
+      const r = await adminFetch('/_admin/compliance/report?format=markdown');
+      if (!r.ok) {
+        showToast('Error generando informe DPO: HTTP ' + r.status, true);
+        return;
+      }
+      const md = await r.text();
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'aegis-compliance-report.md';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Informe de cumplimiento DPO exportado (aegis-compliance-report.md)');
     }
 
     // --- BLAKE3 Audit Chain Verifier ---

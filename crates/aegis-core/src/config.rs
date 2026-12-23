@@ -53,6 +53,8 @@ pub struct AegisConfig {
     pub auth: AuthConfig,
     #[serde(default)]
     pub admin_auth: AdminAuthConfig,
+    #[serde(default)]
+    pub alerts: AlertsConfig,
 }
 
 /// Tier-1 local neural semantic detector configuration (ONNX INT8 via `ort`, 0 MiB VRAM by default).
@@ -474,6 +476,142 @@ fn default_shutdown_grace_secs() -> u64 {
     30
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SiemFormat {
+    #[default]
+    Json,
+    Cef,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SiemSink {
+    #[default]
+    HttpHec,
+    SyslogUdp,
+    SyslogTcp,
+}
+
+/// Optional non-blocking SIEM forwarder (Splunk HEC / Sentinel / Elastic / Wazuh Syslog CEF).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiemConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub format: SiemFormat,
+    #[serde(default)]
+    pub sink: SiemSink,
+    /// HTTP URL (for `http_hec`) or `host:port` (for `syslog_udp` / `syslog_tcp`).
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub auth_token: Option<String>,
+    #[serde(default)]
+    pub auth_token_env: Option<String>,
+    #[serde(default = "default_siem_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_siem_timeout_ms() -> u64 {
+    5000
+}
+
+impl Default for SiemConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            format: SiemFormat::Json,
+            sink: SiemSink::HttpHec,
+            endpoint: String::new(),
+            auth_token: None,
+            auth_token_env: None,
+            timeout_ms: default_siem_timeout_ms(),
+        }
+    }
+}
+
+impl SiemConfig {
+    pub fn resolved_token(&self) -> Option<String> {
+        if let Some(ref t) = self.auth_token
+            && !t.is_empty()
+        {
+            return Some(t.clone());
+        }
+        if let Some(ref env_name) = self.auth_token_env
+            && let Ok(val) = std::env::var(env_name)
+            && !val.is_empty()
+        {
+            return Some(val);
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertSinkKind {
+    #[default]
+    Webhook,
+    Slack,
+    Teams,
+}
+
+/// Real-time SOC alerting configuration (HMAC-SHA256 webhooks, Slack Block Kit, MS Teams).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AlertsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Optional Control Plane URL included in Slack/Teams HITL cards (e.g. `https://aegis.corp:61890/_ui`).
+    #[serde(default)]
+    pub control_plane_public_url: Option<String>,
+    #[serde(default)]
+    pub sinks: Vec<AlertSinkConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertSinkConfig {
+    pub name: String,
+    #[serde(default)]
+    pub kind: AlertSinkKind,
+    pub url: String,
+    /// Optional HMAC-SHA256 signing secret (`X-Aegis-Signature-256: sha256=...`) for generic webhooks.
+    #[serde(default)]
+    pub hmac_secret: Option<String>,
+    #[serde(default)]
+    pub hmac_secret_env: Option<String>,
+    /// Event filter (`hitl_pending`, `lethal_trifecta`, `mcp_rug_pull`, `tier1_attack_blocked`, `admin_auth_failed`). Empty = all.
+    #[serde(default)]
+    pub events: Vec<String>,
+    #[serde(default = "default_alert_retries")]
+    pub max_retries: u32,
+}
+
+fn default_alert_retries() -> u32 {
+    3
+}
+
+impl AlertSinkConfig {
+    pub fn resolved_hmac_secret(&self) -> Option<String> {
+        if let Some(ref s) = self.hmac_secret
+            && !s.is_empty()
+        {
+            return Some(s.clone());
+        }
+        if let Some(ref env_name) = self.hmac_secret_env
+            && let Ok(val) = std::env::var(env_name)
+            && !val.is_empty()
+        {
+            return Some(val);
+        }
+        None
+    }
+
+    pub fn matches_event(&self, event_kind: &str) -> bool {
+        self.events.is_empty() || self.events.iter().any(|e| e == event_kind || e == "*")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetryConfig {
     #[serde(default = "default_audit_path")]
@@ -481,6 +619,9 @@ pub struct TelemetryConfig {
     /// Enable BLAKE3 tamper-evident hash-chain linking every audit record sequentially.
     #[serde(default = "default_true")]
     pub audit_hash_chain: bool,
+    /// Max bytes per audit JSONL segment before BLAKE3-chained rotation (default 50 MiB; 0 = disabled).
+    #[serde(default = "default_audit_max_bytes")]
+    pub audit_max_bytes: u64,
     #[serde(default = "default_recent_capacity")]
     pub recent_requests_capacity: usize,
     #[serde(default = "default_recent_capacity")]
@@ -493,6 +634,13 @@ pub struct TelemetryConfig {
     pub inspect_local: bool,
     #[serde(default = "default_trace_capacity")]
     pub inspect_trace_capacity: usize,
+    /// Optional non-blocking SIEM forwarder (Splunk HEC / Sentinel / Wazuh Syslog CEF).
+    #[serde(default)]
+    pub siem: SiemConfig,
+}
+
+fn default_audit_max_bytes() -> u64 {
+    50 * 1024 * 1024
 }
 
 fn default_trace_capacity() -> usize {
@@ -741,11 +889,13 @@ impl Default for TelemetryConfig {
         Self {
             audit_jsonl_path: default_audit_path(),
             audit_hash_chain: true,
+            audit_max_bytes: default_audit_max_bytes(),
             recent_requests_capacity: default_recent_capacity(),
             recent_events_capacity: default_recent_capacity(),
             inject_stream_usage: true,
             inspect_local: true,
             inspect_trace_capacity: default_trace_capacity(),
+            siem: SiemConfig::default(),
         }
     }
 }
@@ -789,6 +939,7 @@ impl Default for AegisConfig {
             upstreams,
             auth: AuthConfig::default(),
             admin_auth: AdminAuthConfig::default(),
+            alerts: AlertsConfig::default(),
         }
     }
 }
@@ -876,6 +1027,19 @@ impl AegisConfig {
             }
             if !(up.base_url.starts_with("http://") || up.base_url.starts_with("https://")) {
                 bail!("upstream '{name}': base_url must start with http:// or https://");
+            }
+        }
+        if self.telemetry.siem.enabled && self.telemetry.siem.endpoint.trim().is_empty() {
+            bail!("telemetry.siem.enabled = true requires a non-empty endpoint");
+        }
+        if self.alerts.enabled {
+            for sink in &self.alerts.sinks {
+                if !(sink.url.starts_with("http://") || sink.url.starts_with("https://")) {
+                    bail!(
+                        "alerts sink '{}': url must start with http:// or https://",
+                        sink.name
+                    );
+                }
             }
         }
         Ok(())

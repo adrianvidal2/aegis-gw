@@ -11,6 +11,7 @@ use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
 use crate::audit::{resume_chain_state, seal_audit_record};
+use crate::dispatch::{AlertEvent, spawn_alert_dispatcher, spawn_siem_dispatcher};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +238,7 @@ pub struct TelemetryStore {
     traces_cap: usize,
     live_tx: broadcast::Sender<String>,
     audit_tx: Option<mpsc::UnboundedSender<AuditRecord>>,
+    alert_tx: Option<mpsc::Sender<AlertEvent>>,
 }
 
 impl TelemetryStore {
@@ -259,12 +261,19 @@ impl TelemetryStore {
         let (live_tx, _) = broadcast::channel(256);
 
         let hash_chain = config.telemetry.audit_hash_chain;
+        let max_bytes = config.telemetry.audit_max_bytes;
+        let siem_tx = spawn_siem_dispatcher(config.telemetry.siem.clone());
+        let alert_tx = spawn_alert_dispatcher(config.alerts.clone());
         let audit_tx = config
             .telemetry
             .audit_jsonl_path
             .as_ref()
             .filter(|p| !p.trim().is_empty())
-            .map(|path| spawn_audit_writer(path.clone(), hash_chain));
+            .map(|path| spawn_audit_writer(path.clone(), hash_chain, max_bytes, siem_tx.clone()))
+            .or_else(|| {
+                // Even if local disk audit is disabled, still forward audit records to SIEM if configured
+                siem_tx.map(spawn_siem_only_bridge)
+            });
 
         Self {
             started_at: Instant::now(),
@@ -303,6 +312,7 @@ impl TelemetryStore {
             traces_cap: config.telemetry.inspect_trace_capacity.max(5),
             live_tx,
             audit_tx,
+            alert_tx,
         }
     }
 
@@ -660,6 +670,13 @@ impl TelemetryStore {
         self.broadcast_snapshot();
     }
 
+    /// Dispatches a real-time anonymized SOC alert without blocking the request path.
+    pub fn emit_alert(&self, event: AlertEvent) {
+        if let Some(ref tx) = self.alert_tx {
+            let _ = tx.try_send(event);
+        }
+    }
+
     /// Appends an immutable Control Plane governance action (HITL decision, MCP unpin, auth failure)
     /// directly into the BLAKE3 hash-chained audit ledger with zero plaintext PII.
     #[allow(clippy::too_many_arguments)]
@@ -962,16 +979,108 @@ pub fn process_rss_mib() -> f64 {
     }
 }
 
-fn spawn_audit_writer(path: String, hash_chain: bool) -> mpsc::UnboundedSender<AuditRecord> {
+fn spawn_siem_only_bridge(siem_tx: mpsc::Sender<AuditRecord>) -> mpsc::UnboundedSender<AuditRecord> {
     let (tx, mut rx) = mpsc::unbounded_channel::<AuditRecord>();
     tokio::spawn(async move {
+        while let Some(rec) = rx.recv().await {
+            let _ = siem_tx.try_send(rec);
+        }
+    });
+    tx
+}
+
+fn rotated_audit_path(active: &std::path::Path, last_seq: u64) -> std::path::PathBuf {
+    let parent = active
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let stem = active
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("aegis-audit");
+    let ts = Utc::now().format("%Y%m%d-%H%M%S");
+    parent.join(format!("{stem}.{ts}-seq{last_seq}.jsonl"))
+}
+
+fn spawn_audit_writer(
+    path: String,
+    hash_chain: bool,
+    max_bytes: u64,
+    siem_tx: Option<mpsc::Sender<AuditRecord>>,
+) -> mpsc::UnboundedSender<AuditRecord> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<AuditRecord>();
+    tokio::spawn(async move {
+        let active_path = std::path::PathBuf::from(&path);
         let (mut next_seq, mut prev_hash) = if hash_chain {
-            resume_chain_state(std::path::Path::new(&path))
+            resume_chain_state(&active_path)
         } else {
             (1, String::new())
         };
 
         while let Some(mut record) = rx.recv().await {
+            // Check size-based BLAKE3-chained rotation BEFORE sealing the incoming record
+            if max_bytes > 0
+                && let Ok(meta) = std::fs::metadata(&active_path)
+                && meta.len() >= max_bytes
+            {
+                let rotated = rotated_audit_path(&active_path, next_seq.saturating_sub(1));
+                if let Err(err) = std::fs::rename(&active_path, &rotated) {
+                    tracing::warn!("failed to rotate audit ledger {path}: {err}");
+                } else if hash_chain {
+                    let prev_name = rotated
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("previous.jsonl")
+                        .to_string();
+                    let mut anchor = AuditRecord {
+                        seq: 0,
+                        prev_hash: None,
+                        entry_hash: None,
+                        timestamp: Utc::now(),
+                        request_id: 0,
+                        source_addr: "control-plane".to_string(),
+                        user: "aegis-audit-rotator".to_string(),
+                        auth_source: "system".to_string(),
+                        process_name: None,
+                        pid: None,
+                        upstream: "control-plane".to_string(),
+                        model: prev_name,
+                        mode: GatewayMode::Passthrough,
+                        priority: Priority::Low,
+                        stream: false,
+                        status_code: 200,
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                        reasoning_tokens: 0,
+                        output_tokens: 0,
+                        queue_wait_ms: 0,
+                        ttft_ms: None,
+                        total_ms: 0,
+                        decode_tok_s: None,
+                        gateway_overhead_us: 0,
+                        tier0_us: 0,
+                        vault_us: 0,
+                        redacted_entities: 0,
+                        policy_decision: Some("rotated".to_string()),
+                        policy_rule: Some("audit:chain_continuation".to_string()),
+                        error: None,
+                    };
+                    if let Ok(anchor_hash) = seal_audit_record(&mut anchor, next_seq, &prev_hash) {
+                        prev_hash = anchor_hash;
+                        next_seq += 1;
+                        if let Ok(line) = serde_json::to_string(&anchor)
+                            && let Ok(mut file) =
+                                OpenOptions::new().create(true).append(true).open(&active_path)
+                        {
+                            let _ = writeln!(file, "{line}");
+                        }
+                        if let Some(ref s_tx) = siem_tx {
+                            let _ = s_tx.try_send(anchor);
+                        }
+                    }
+                }
+            }
+
             if hash_chain {
                 match seal_audit_record(&mut record, next_seq, &prev_hash) {
                     Ok(new_hash) => {
@@ -985,7 +1094,7 @@ fn spawn_audit_writer(path: String, hash_chain: bool) -> mpsc::UnboundedSender<A
                 }
             }
             if let Ok(line) = serde_json::to_string(&record) {
-                match OpenOptions::new().create(true).append(true).open(&path) {
+                match OpenOptions::new().create(true).append(true).open(&active_path) {
                     Ok(mut file) => {
                         if let Err(err) = writeln!(file, "{line}") {
                             tracing::warn!("failed to write audit log {path}: {err}");
@@ -995,6 +1104,9 @@ fn spawn_audit_writer(path: String, hash_chain: bool) -> mpsc::UnboundedSender<A
                         tracing::warn!("failed to open audit log {path}: {err}");
                     }
                 }
+            }
+            if let Some(ref s_tx) = siem_tx {
+                let _ = s_tx.try_send(record);
             }
         }
     });

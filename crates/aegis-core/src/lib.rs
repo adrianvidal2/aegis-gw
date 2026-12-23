@@ -4,9 +4,10 @@ pub mod identity;
 pub mod policy;
 
 pub use config::{
-    AdminAuthConfig, AdminKeyConfig, AegisConfig, AnonymizerConfig, AuthConfig, AuthKeyConfig,
-    GatewayMode, ManagedSecretConfig, McpConfig, McpServerConfig, PolicyConfig, SemanticConfig,
-    ServerProfile, TlsConfig, UpstreamConfig, VaultSecretsConfig, constant_time_secret_eq,
+    AdminAuthConfig, AdminKeyConfig, AegisConfig, AlertSinkConfig, AlertSinkKind, AlertsConfig,
+    AnonymizerConfig, AuthConfig, AuthKeyConfig, GatewayMode, ManagedSecretConfig, McpConfig,
+    McpServerConfig, PolicyConfig, SemanticConfig, ServerProfile, SiemConfig, SiemFormat, SiemSink,
+    TlsConfig, UpstreamConfig, VaultSecretsConfig, constant_time_secret_eq,
 };
 pub use detector::{EntityKind, NoopSemanticDetector, SemanticDetector, SemanticReport, Span};
 pub use identity::{

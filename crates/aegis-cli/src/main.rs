@@ -92,11 +92,26 @@ enum Commands {
         config: PathBuf,
     },
 
-    /// Verify cryptographic BLAKE3 hash-chain integrity of a JSONL audit ledger
+    /// Verify cryptographic BLAKE3 hash-chain integrity of a JSONL audit ledger (file or rotated directory)
     VerifyAudit {
-        /// Path to audit JSONL ledger file
+        /// Path to audit JSONL file or directory containing rotated BLAKE3 audit segments
         #[arg(default_value = "aegis-audit.jsonl")]
         path: PathBuf,
+    },
+
+    /// Generate GDPR / NIS2 / EU AI Act Compliance Evidence Report from BLAKE3 audit ledger
+    ComplianceReport {
+        /// Path to audit JSONL file or rotated audit directory
+        #[arg(long, default_value = "aegis-audit.jsonl")]
+        audit: PathBuf,
+
+        /// Optional path to write machine-readable JSON compliance report
+        #[arg(long)]
+        json_out: Option<PathBuf>,
+
+        /// Optional path to write executive Markdown DPO/CISO report
+        #[arg(long)]
+        markdown_out: Option<PathBuf>,
     },
 
     /// Wrap a local STDIO MCP server behind the Aegis Cognitive MCP Firewall
@@ -152,29 +167,74 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::VerifyAudit { path } => {
-            let report = aegis_telemetry::verify_audit_file(&path)?;
-            if report.valid {
-                println!(
-                    "AUDIT OK: {} | total={} | verified_chained={} | legacy_unhashed={} | last_seq={} | head={}",
-                    path.display(),
-                    report.total_lines,
-                    report.verified_chained_records,
-                    report.legacy_unhashed_records,
-                    report.last_seq,
-                    report.last_hash.as_deref().unwrap_or("none")
-                );
-                Ok(())
+            if path.is_dir() {
+                let report = aegis_telemetry::verify_audit_directory(&path, None)?;
+                if report.valid {
+                    println!(
+                        "AUDIT DIR OK: {} | files={} | total={} | verified_chained={} | legacy_unhashed={} | last_seq={} | head={}",
+                        path.display(),
+                        report.files_verified,
+                        report.total_lines,
+                        report.verified_chained_records,
+                        report.legacy_unhashed_records,
+                        report.last_seq,
+                        report.last_hash.as_deref().unwrap_or("none")
+                    );
+                    Ok(())
+                } else {
+                    anyhow::bail!(
+                        "AUDIT TAMPERING DETECTED in {} at line {}: {}",
+                        report.failure_file.as_deref().unwrap_or("unknown"),
+                        report.failure_line.unwrap_or(0),
+                        report
+                            .failure_reason
+                            .as_deref()
+                            .unwrap_or("unknown integrity error")
+                    );
+                }
             } else {
-                anyhow::bail!(
-                    "AUDIT TAMPERING DETECTED in {} at line {}: {}",
-                    path.display(),
-                    report.failure_line.unwrap_or(0),
-                    report
-                        .failure_reason
-                        .as_deref()
-                        .unwrap_or("unknown integrity error")
-                );
+                let report = aegis_telemetry::verify_audit_file(&path)?;
+                if report.valid {
+                    println!(
+                        "AUDIT OK: {} | total={} | verified_chained={} | legacy_unhashed={} | last_seq={} | head={}",
+                        path.display(),
+                        report.total_lines,
+                        report.verified_chained_records,
+                        report.legacy_unhashed_records,
+                        report.last_seq,
+                        report.last_hash.as_deref().unwrap_or("none")
+                    );
+                    Ok(())
+                } else {
+                    anyhow::bail!(
+                        "AUDIT TAMPERING DETECTED in {} at line {}: {}",
+                        path.display(),
+                        report.failure_line.unwrap_or(0),
+                        report
+                            .failure_reason
+                            .as_deref()
+                            .unwrap_or("unknown integrity error")
+                    );
+                }
             }
+        }
+        Commands::ComplianceReport {
+            audit,
+            json_out,
+            markdown_out,
+        } => {
+            let report = aegis_telemetry::generate_compliance_report(&audit)?;
+            let md = aegis_telemetry::render_compliance_markdown(&report);
+            print!("{md}");
+            if let Some(jpath) = json_out {
+                std::fs::write(&jpath, serde_json::to_string_pretty(&report)?)?;
+                println!("\nWrote JSON compliance report -> {}", jpath.display());
+            }
+            if let Some(mpath) = markdown_out {
+                std::fs::write(&mpath, &md)?;
+                println!("Wrote Markdown compliance report -> {}", mpath.display());
+            }
+            Ok(())
         }
         Commands::McpWrap {
             server,

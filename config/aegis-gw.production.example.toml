@@ -26,11 +26,31 @@ shutdown_grace_secs = 30
 [telemetry]
 audit_jsonl_path = "/var/log/aegis-gw/aegis-audit.jsonl"
 audit_hash_chain = true
+audit_max_bytes = 52428800   # Rotación automática encadenada BLAKE3 cada 50 MiB
 recent_requests_capacity = 500
 recent_events_capacity = 500
 inject_stream_usage = true
 inspect_local = false
 inspect_trace_capacity = 0
+
+# Reenvío SIEM asíncrono opcional (cero PII en claro): Splunk HEC / Sentinel / Wazuh Syslog CEF
+# [telemetry.siem]
+# enabled = true
+# format = "cef"             # "json" | "cef"
+# sink = "syslog_tcp"        # "http_hec" | "syslog_udp" | "syslog_tcp"
+# endpoint = "siem.corp.internal:514"
+# auth_token_env = "SIEM_HEC_TOKEN"
+
+# Alertas SOC en tiempo real (Webhook HMAC-SHA256 / Slack / MS Teams)
+# [alerts]
+# enabled = true
+# control_plane_public_url = "https://aegis.corp.internal:61890/_ui"
+# [[alerts.sinks]]
+# name = "soc-webhook"
+# kind = "webhook"           # "webhook" | "slack" | "teams"
+# url = "https://soc.corp.internal/hooks/aegis"
+# hmac_secret_env = "AEGIS_WEBHOOK_HMAC_SECRET"
+# events = ["hitl_pending", "lethal_trifecta", "mcp_rug_pull", "tier1_attack_blocked", "admin_auth_failed"]
 
 [routing]
 default_upstream = "sovereign-local"
