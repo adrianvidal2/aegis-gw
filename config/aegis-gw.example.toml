@@ -21,6 +21,21 @@ resolve_local_peer = true
 # Proxies confiables desde los que aceptar X-Forwarded-For / X-Forwarded-User (vacío = ignorar cabeceras spoofeables)
 trusted_proxies = []
 
+# Ventana de drenado ordenado (segundos) al recibir SIGTERM/SIGINT antes de cerrar streams SSE
+shutdown_grace_secs = 30
+
+# TLS / mTLS nativo puro Rust (rustls, sin OpenSSL). Descomenta para cifrado extremo a extremo:
+# [server.data_tls]
+# enabled = true
+# cert_path = "/etc/aegis-gw/certs/data.crt"
+# key_path = "/etc/aegis-gw/certs/data.key"
+# client_ca_path = "/etc/aegis-gw/certs/agents-ca.crt"  # Opcional: activa mTLS estricto
+#
+# [server.admin_tls]
+# enabled = true
+# cert_path = "/etc/aegis-gw/certs/admin.crt"
+# key_path = "/etc/aegis-gw/certs/admin.key"
+
 [telemetry]
 # Registro auditable sin PII en claro (JSONL listo para Wazuh/OpenSearch). Vacío para desactivar escritura en disco.
 audit_jsonl_path = "aegis-audit.jsonl"

@@ -6,24 +6,34 @@ services:
     image: aegis-gw:latest
     container_name: aegis-gw
     restart: unless-stopped
+    stop_grace_period: 35s
     read_only: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     ports:
-      # Data Plane (OpenAI / Anthropic / MCP HTTP)
+      # Data Plane (OpenAI / Anthropic / MCP HTTP — enable [server.data_tls] for native TLS/mTLS)
       - "127.0.0.1:8090:8090"
-      # Control Plane (UI / HITL / Metrics — keep bound to loopback or internal VPN)
+      # Control Plane (UI / HITL / Metrics / Readyz — keep bound to loopback or internal VPN)
       - "127.0.0.1:61890:61890"
     volumes:
       - ../config/aegis-gw.production.example.toml:/etc/aegis-gw/aegis-gw.toml:ro
       - ../models:/app/models:ro
       - aegis_audit_data:/var/log/aegis-gw
+      - aegis_state_data:/var/lib/aegis-gw
+      # Mount PEM certificates here when enabling [server.data_tls] / [server.admin_tls]:
+      # - ./certs:/etc/aegis-gw/certs:ro
     environment:
       - RUST_LOG=info,aegis_proxy=info,aegis_mcp=info
-      # Inject real secrets here for Zero-Exposure SecretBroker (`env_source`)
+      # Required in production (fail-closed):
+      - AEGIS_CLIENT_API_KEY=${AEGIS_CLIENT_API_KEY:?set AEGIS_CLIENT_API_KEY}
+      - AEGIS_ADMIN_KEY=${AEGIS_ADMIN_KEY:?set AEGIS_ADMIN_KEY}
+      - AEGIS_SOC_KEY=${AEGIS_SOC_KEY:-}
+      - AEGIS_AUDITOR_KEY=${AEGIS_AUDITOR_KEY:-}
+      # Inject real secrets here for Zero-Exposure SecretBroker (`env_source`):
       # - GITHUB_PAT_REAL=...
 
 volumes:
   aegis_audit_data:
+  aegis_state_data:

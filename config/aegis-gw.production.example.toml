@@ -9,6 +9,19 @@ admin_bind = "127.0.0.1:61890"
 worker_threads = 2
 resolve_local_peer = false
 trusted_proxies = []
+shutdown_grace_secs = 30
+
+# TLS / mTLS nativo (rustls) — activa con tus certificados PEM corporativos:
+# [server.data_tls]
+# enabled = true
+# cert_path = "/etc/aegis-gw/certs/data.crt"
+# key_path = "/etc/aegis-gw/certs/data.key"
+# client_ca_path = "/etc/aegis-gw/certs/agents-ca.crt"
+#
+# [server.admin_tls]
+# enabled = true
+# cert_path = "/etc/aegis-gw/certs/admin.crt"
+# key_path = "/etc/aegis-gw/certs/admin.key"
 
 [telemetry]
 audit_jsonl_path = "/var/log/aegis-gw/aegis-audit.jsonl"

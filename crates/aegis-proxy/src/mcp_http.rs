@@ -2,11 +2,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aegis_core::GatewayMode;
+use aegis_core::{GatewayMode, MtlsPeerIdentity};
 use aegis_mcp::{McpInterceptOutcome, McpServerOutcome};
 use aegis_telemetry::{EventLevel, RequestPhase, resolve_local_tcp_peer};
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Extension, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
@@ -24,6 +24,7 @@ pub async fn handle_mcp_http(
     State(state): State<Arc<GatewayState>>,
     Path(server_id): Path<String>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    mtls: Option<Extension<MtlsPeerIdentity>>,
     headers: HeaderMap,
     body_bytes: Bytes,
 ) -> Response {
@@ -37,7 +38,7 @@ pub async fn handle_mcp_http(
     }
 
     let (identity, needs_async_peer_lookup, key_priority, _max_tokens_cap, key_rpm_limit) =
-        match resolve_identity_fast(&state, peer_addr, &headers) {
+        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)) {
             Ok(v) => v,
             Err(resp) => return resp,
         };

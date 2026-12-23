@@ -3,14 +3,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aegis_core::{
-    AuthSource, ClientIdentity, EntityKind, GatewayMode, PolicyDecision, Priority, SemanticReport,
+    AuthSource, ClientIdentity, EntityKind, GatewayMode, MtlsPeerIdentity, PolicyDecision, Priority,
+    SemanticReport,
 };
 use aegis_telemetry::{
     EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord, lookup_cached_local_peer,
     resolve_local_tcp_peer,
 };
 use axum::body::Body;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
@@ -26,13 +27,14 @@ use crate::sse_rehydrate::SseRehydratorPipe;
 pub async fn handle_chat_completions(
     State(state): State<Arc<GatewayState>>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    mtls: Option<Extension<MtlsPeerIdentity>>,
     headers: HeaderMap,
     body_bytes: Bytes,
 ) -> Response {
     let ingress_start = Instant::now();
 
     let (identity, needs_async_peer_lookup, key_priority, key_max_tokens_cap, key_rpm_limit) =
-        match resolve_identity_fast(&state, peer_addr, &headers) {
+        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)) {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -825,7 +827,7 @@ async fn anonymize_messages_payload(
                         let (analysis, cache_hit, t0_u, t1_u) = state
                             .span_cache
                             .analyze_cached(
-                                &state.tier0,
+                                &state.current_tier0(),
                                 state.semantic.as_ref(),
                                 s,
                                 fail_closed,
@@ -893,7 +895,7 @@ async fn anonymize_messages_payload(
                                 let (analysis, cache_hit, t0_u, t1_u) = state
                                     .span_cache
                                     .analyze_cached(
-                                        &state.tier0,
+                                        &state.current_tier0(),
                                         state.semantic.as_ref(),
                                         s,
                                         fail_closed,
@@ -966,7 +968,8 @@ async fn anonymize_messages_payload(
                         && let Some(Value::String(args)) = func.get_mut("arguments")
                     {
                         let t0 = Instant::now();
-                        let (spans, cache_hit) = state.span_cache.scan_cached(&state.tier0, args);
+                        let tier0 = state.current_tier0();
+                        let (spans, cache_hit) = state.span_cache.scan_cached(&tier0, args);
                         tier0_us += t0.elapsed().as_micros() as u64;
                         state.telemetry.record_cache_lookup(cache_hit);
                         let msg_kinds: Vec<EntityKind> = spans.iter().map(|sp| sp.kind).collect();
@@ -1026,7 +1029,7 @@ async fn evaluate_passthrough_ingress(
         if let Some(s) = msg.get("content").and_then(Value::as_str) {
             let (analysis, cache_hit, _, t1_u) = state
                 .span_cache
-                .analyze_cached(&state.tier0, state.semantic.as_ref(), s, fail_closed)
+                .analyze_cached(&state.current_tier0(), state.semantic.as_ref(), s, fail_closed)
                 .await?;
             state.telemetry.record_cache_lookup(cache_hit);
             let kinds: Vec<EntityKind> = analysis.spans.iter().map(|sp| sp.kind).collect();
@@ -1062,7 +1065,7 @@ async fn evaluate_passthrough_ingress(
                 {
                     let (analysis, cache_hit, _, t1_u) = state
                         .span_cache
-                        .analyze_cached(&state.tier0, state.semantic.as_ref(), s, fail_closed)
+                        .analyze_cached(&state.current_tier0(), state.semantic.as_ref(), s, fail_closed)
                         .await?;
                     state.telemetry.record_cache_lookup(cache_hit);
                     let kinds: Vec<EntityKind> = analysis.spans.iter().map(|sp| sp.kind).collect();
@@ -1429,6 +1432,7 @@ pub(crate) fn resolve_identity_fast(
     state: &GatewayState,
     peer_addr: SocketAddr,
     headers: &HeaderMap,
+    mtls: Option<MtlsPeerIdentity>,
 ) -> Result<(ClientIdentity, bool, Priority, Option<u32>, Option<u32>), Response> {
     let user_agent = headers
         .get(header::USER_AGENT)
@@ -1462,6 +1466,8 @@ pub(crate) fn resolve_identity_fast(
         None
     };
 
+    let live_auth = state.current_auth();
+
     // 1. Check API Key if Authorization: Bearer <token> is provided
     let bearer_token = headers
         .get(header::AUTHORIZATION)
@@ -1470,7 +1476,7 @@ pub(crate) fn resolve_identity_fast(
         .map(str::trim);
 
     if let Some(token) = bearer_token
-        && let Some(key_cfg) = state.config.find_auth_key(token)
+        && let Some(key_cfg) = live_auth.find_key(token)
     {
         return Ok((
             ClientIdentity {
@@ -1491,7 +1497,28 @@ pub(crate) fn resolve_identity_fast(
         ));
     }
 
-    if state.config.auth.require_auth {
+    // 1b. Verified mutual TLS (mTLS) X.509 client certificate identity
+    if let Some(cert_peer) = mtls {
+        return Ok((
+            ClientIdentity {
+                source_ip: peer_addr.ip(),
+                source_port: peer_addr.port(),
+                forwarded_ip,
+                user: cert_peer.subject_cn,
+                team: None,
+                role: "mtls".to_string(),
+                auth_source: AuthSource::MtlsCert,
+                local_peer,
+                user_agent,
+            },
+            false,
+            Priority::Normal,
+            None,
+            None,
+        ));
+    }
+
+    if live_auth.require_auth {
         return Err(json_error(
             StatusCode::UNAUTHORIZED,
             "missing or invalid API key".to_string(),

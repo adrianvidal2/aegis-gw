@@ -263,6 +263,7 @@ fn main() -> Result<()> {
             basalt_url,
         } => {
             init_tracing();
+            let config_path = config.clone();
             let mut cfg = match config {
                 Some(path) => AegisConfig::from_file(path)?,
                 None => AegisConfig::default(),
@@ -286,7 +287,7 @@ fn main() -> Result<()> {
                 .build()
                 .context("failed to build Tokio runtime")?;
 
-            rt.block_on(aegis_proxy::run_servers(cfg))
+            rt.block_on(aegis_proxy::run_servers_with_path(cfg, config_path))
         }
         Commands::Top {
             admin_url,

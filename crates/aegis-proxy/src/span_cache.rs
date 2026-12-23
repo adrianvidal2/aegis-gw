@@ -132,6 +132,10 @@ impl SpanCache {
         self.entries.insert(key, value);
     }
 
+    pub fn clear(&self) {
+        self.entries.clear();
+    }
+
     pub fn stats(&self) -> (u64, u64) {
         (
             self.hits.load(Ordering::Relaxed),

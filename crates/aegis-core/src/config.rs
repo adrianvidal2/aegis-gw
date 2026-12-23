@@ -399,6 +399,52 @@ impl Default for AnonymizerConfig {
     }
 }
 
+/// Native pure-Rust TLS / mTLS listener configuration (`rustls`, zero OpenSSL).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TlsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// PEM-encoded server certificate chain path.
+    #[serde(default)]
+    pub cert_path: Option<String>,
+    /// PEM-encoded PKCS#8 / RSA / EC private key path.
+    #[serde(default)]
+    pub key_path: Option<String>,
+    /// Optional PEM-encoded CA bundle path to enforce mutual TLS (mTLS) client certificates.
+    #[serde(default)]
+    pub client_ca_path: Option<String>,
+}
+
+impl TlsConfig {
+    pub fn validate(&self, label: &str) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let cert = self
+            .cert_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("{label}.enabled = true requires cert_path"))?;
+        let key = self
+            .key_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("{label}.enabled = true requires key_path"))?;
+        if !Path::new(cert).exists() {
+            bail!("{label}.cert_path does not exist: {cert}");
+        }
+        if !Path::new(key).exists() {
+            bail!("{label}.key_path does not exist: {key}");
+        }
+        if let Some(ca) = self.client_ca_path.as_deref().filter(|s| !s.trim().is_empty())
+            && !Path::new(ca).exists()
+        {
+            bail!("{label}.client_ca_path does not exist: {ca}");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
     #[serde(default)]
@@ -413,6 +459,19 @@ pub struct ServerConfig {
     pub resolve_local_peer: bool,
     #[serde(default)]
     pub trusted_proxies: Vec<IpAddr>,
+    /// Graceful drain window (seconds) upon SIGTERM/SIGINT before forcefully closing streams.
+    #[serde(default = "default_shutdown_grace_secs")]
+    pub shutdown_grace_secs: u64,
+    /// Optional native rustls TLS/mTLS configuration for Data Plane (:8090).
+    #[serde(default)]
+    pub data_tls: TlsConfig,
+    /// Optional native rustls TLS/mTLS configuration for Control Plane (:61890).
+    #[serde(default)]
+    pub admin_tls: TlsConfig,
+}
+
+fn default_shutdown_grace_secs() -> u64 {
+    30
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -563,6 +622,42 @@ impl AdminKeyConfig {
     }
 }
 
+impl AuthConfig {
+    pub fn find_key(&self, token: &str) -> Option<&AuthKeyConfig> {
+        let mut matched: Option<&AuthKeyConfig> = None;
+        for k in &self.keys {
+            if let Some(secret) = k.resolved_key()
+                && constant_time_secret_eq(&secret, token)
+            {
+                matched = Some(k);
+            }
+        }
+        matched
+    }
+}
+
+impl AdminAuthConfig {
+    pub fn authenticate(&self, token: &str) -> Option<AdminIdentity> {
+        let mut matched: Option<AdminIdentity> = None;
+        for k in &self.keys {
+            if let Some(secret) = k.resolved_key()
+                && constant_time_secret_eq(&secret, token)
+            {
+                matched = Some(AdminIdentity {
+                    user: k.user.clone(),
+                    role: k.role,
+                    auth_source: if k.key_env.is_some() {
+                        "admin_key_env".to_string()
+                    } else {
+                        "admin_key".to_string()
+                    },
+                });
+            }
+        }
+        matched
+    }
+}
+
 /// Constant-time secret equality using fixed-width 32-byte BLAKE3 digests (no length or prefix timing leak).
 pub fn constant_time_secret_eq(a: &str, b: &str) -> bool {
     if a.is_empty() || b.is_empty() {
@@ -634,6 +729,9 @@ impl Default for ServerConfig {
             worker_threads: default_worker_threads(),
             resolve_local_peer: true,
             trusted_proxies: Vec::new(),
+            shutdown_grace_secs: default_shutdown_grace_secs(),
+            data_tls: TlsConfig::default(),
+            admin_tls: TlsConfig::default(),
         }
     }
 }
@@ -734,6 +832,8 @@ impl AegisConfig {
         if self.server.worker_threads == 0 {
             bail!("server.worker_threads must be >= 1");
         }
+        self.server.data_tls.validate("server.data_tls")?;
+        self.server.admin_tls.validate("server.admin_tls")?;
         if self.upstreams.is_empty() {
             bail!("at least one upstream must be configured");
         }
@@ -796,35 +896,11 @@ impl AegisConfig {
     }
 
     pub fn find_auth_key(&self, token: &str) -> Option<&AuthKeyConfig> {
-        let mut matched: Option<&AuthKeyConfig> = None;
-        for k in &self.auth.keys {
-            if let Some(secret) = k.resolved_key()
-                && constant_time_secret_eq(&secret, token)
-            {
-                matched = Some(k);
-            }
-        }
-        matched
+        self.auth.find_key(token)
     }
 
     pub fn authenticate_admin(&self, token: &str) -> Option<AdminIdentity> {
-        let mut matched: Option<AdminIdentity> = None;
-        for k in &self.admin_auth.keys {
-            if let Some(secret) = k.resolved_key()
-                && constant_time_secret_eq(&secret, token)
-            {
-                matched = Some(AdminIdentity {
-                    user: k.user.clone(),
-                    role: k.role,
-                    auth_source: if k.key_env.is_some() {
-                        "admin_key_env".to_string()
-                    } else {
-                        "admin_key".to_string()
-                    },
-                });
-            }
-        }
-        matched
+        self.admin_auth.authenticate(token)
     }
 }
 

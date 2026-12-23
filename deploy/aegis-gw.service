@@ -6,8 +6,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/aegis-gw serve --config /etc/aegis-gw/aegis-gw.toml
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3
+TimeoutStopSec=35s
+KillSignal=SIGTERM
 
 # Hardened Linux sandboxing
 DynamicUser=yes
@@ -26,11 +29,14 @@ RestrictSUIDSGID=true
 LockPersonality=true
 ReadWritePaths=/var/log/aegis-gw /var/lib/aegis-gw
 
-# Strict resource caps so Basalt/GPU inference on the host is never starved
-MemoryMax=512M
+# Resource caps sized for Aegis-Encoder-v5-distilled (172 MiB Selective-INT8 + runtime)
+# while guaranteeing zero starvation of host GPU/Basalt inference
+MemoryHigh=768M
+MemoryMax=1G
 CPUQuota=300%
 
 Environment=RUST_LOG=info,aegis_proxy=info,aegis_mcp=info
+EnvironmentFile=-/etc/aegis-gw/secrets.env
 
 [Install]
 WantedBy=multi-user.target

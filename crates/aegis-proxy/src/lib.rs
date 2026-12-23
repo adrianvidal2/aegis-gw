@@ -6,15 +6,19 @@ pub mod scheduler;
 pub mod span_cache;
 pub mod sse_parser;
 pub mod sse_rehydrate;
+pub mod tls;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use aegis_core::{
-    AdminIdentity, AdminRole, AegisConfig, NoopSemanticDetector, SemanticDetector,
+    AdminAuthConfig, AdminIdentity, AdminRole, AegisConfig, AuthConfig, NoopSemanticDetector,
+    SemanticDetector,
 };
 use aegis_mcp::McpFirewall;
 use aegis_policy::{HitlDecisionInput, HitlQueue, PolicyEngine, scan_invisible_unicode};
@@ -22,7 +26,7 @@ use aegis_telemetry::{EventLevel, TelemetryStore, verify_audit_file};
 use aegis_tier0::Tier0Engine;
 use aegis_tier1::{OnnxSemanticDetector, merge_tier0_and_tier1_spans};
 use aegis_vault::{SecretBroker, VaultStore};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use axum::Router;
 use axum::extract::{Extension, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -34,7 +38,8 @@ use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::TcpListener;
-use tracing::info;
+use tokio::sync::watch;
+use tracing::{info, warn};
 
 use crate::completions::handle_chat_completions;
 use crate::rate_limit::RpmLimiter;
@@ -43,9 +48,24 @@ use crate::span_cache::SpanCache;
 
 const ADMIN_UI_HTML: &str = include_str!("admin_ui.html");
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReloadSummary {
+    pub auth_keys_count: usize,
+    pub admin_keys_count: usize,
+    pub custom_terms_count: usize,
+    pub policy_profile: String,
+    pub injection_block_threshold: f32,
+    pub tool_poisoning_block_threshold: f32,
+}
+
 pub struct GatewayState {
     pub config: AegisConfig,
+    pub config_path: Option<PathBuf>,
     pub data_local_addr: SocketAddr,
+    pub ready: Arc<AtomicBool>,
+    pub live_auth: Arc<RwLock<AuthConfig>>,
+    pub live_admin_auth: Arc<RwLock<AdminAuthConfig>>,
+    pub live_tier0: Arc<RwLock<Arc<Tier0Engine>>>,
     pub telemetry: Arc<TelemetryStore>,
     pub tier0: Arc<Tier0Engine>,
     pub semantic: Arc<dyn SemanticDetector>,
@@ -62,6 +82,14 @@ pub struct GatewayState {
 
 impl GatewayState {
     pub fn new(config: AegisConfig, data_local_addr: SocketAddr) -> Result<Arc<Self>> {
+        Self::new_with_config_path(config, data_local_addr, None)
+    }
+
+    pub fn new_with_config_path(
+        config: AegisConfig,
+        data_local_addr: SocketAddr,
+        config_path: Option<PathBuf>,
+    ) -> Result<Arc<Self>> {
         let telemetry = Arc::new(TelemetryStore::new(&config));
         let tier0 = Arc::new(
             Tier0Engine::new(&config.anonymizer).context("failed to build Tier 0 engine")?,
@@ -113,9 +141,18 @@ impl GatewayState {
             .build()
             .context("failed to build upstream reqwest client")?;
 
+        let live_auth = Arc::new(RwLock::new(config.auth.clone()));
+        let live_admin_auth = Arc::new(RwLock::new(config.admin_auth.clone()));
+        let live_tier0 = Arc::new(RwLock::new(Arc::clone(&tier0)));
+
         Ok(Arc::new(Self {
             config,
+            config_path,
             data_local_addr,
+            ready: Arc::new(AtomicBool::new(true)),
+            live_auth,
+            live_admin_auth,
+            live_tier0,
             telemetry,
             tier0,
             semantic,
@@ -130,6 +167,92 @@ impl GatewayState {
             http_client,
         }))
     }
+
+    pub fn current_tier0(&self) -> Arc<Tier0Engine> {
+        self.live_tier0
+            .read()
+            .expect("live_tier0 rwlock poisoned")
+            .clone()
+    }
+
+    pub fn current_auth(&self) -> AuthConfig {
+        self.live_auth
+            .read()
+            .expect("live_auth rwlock poisoned")
+            .clone()
+    }
+
+    pub fn current_admin_auth(&self) -> AdminAuthConfig {
+        self.live_admin_auth
+            .read()
+            .expect("live_admin_auth rwlock poisoned")
+            .clone()
+    }
+
+    pub fn set_ready(&self, ready: bool) {
+        self.ready.store(ready, Ordering::Release);
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    /// Hot-reloads auth keys, admin RBAC keys, Tier-0 custom_terms, and IFC policy thresholds/rules
+    /// from the configured TOML file without dropping in-flight connections or active IFC sessions.
+    pub fn reload_from_disk(&self) -> Result<ReloadSummary> {
+        let Some(ref path) = self.config_path else {
+            bail!("hot-reload requires starting aegis-gw with `--config <path>`");
+        };
+        let new_cfg = AegisConfig::from_file(path)
+            .with_context(|| format!("hot-reload failed validation for {}", path.display()))?;
+        self.apply_reloaded_config(new_cfg)
+    }
+
+    /// Validates and atomically applies hot-reloadable configuration sections.
+    pub fn apply_reloaded_config(&self, new_cfg: AegisConfig) -> Result<ReloadSummary> {
+        new_cfg.validate()?;
+        let new_tier0 = Arc::new(
+            Tier0Engine::new(&new_cfg.anonymizer)
+                .context("hot-reload failed to rebuild Tier-0 engine")?,
+        );
+
+        let summary = ReloadSummary {
+            auth_keys_count: new_cfg.auth.keys.len(),
+            admin_keys_count: new_cfg.admin_auth.keys.len(),
+            custom_terms_count: new_cfg.anonymizer.custom_terms.len(),
+            policy_profile: format!("{:?}", new_cfg.policy.profile),
+            injection_block_threshold: new_cfg.policy.injection_block_threshold,
+            tool_poisoning_block_threshold: new_cfg.policy.tool_poisoning_block_threshold,
+        };
+
+        if let Ok(mut g) = self.live_auth.write() {
+            *g = new_cfg.auth;
+        }
+        if let Ok(mut g) = self.live_admin_auth.write() {
+            *g = new_cfg.admin_auth;
+        }
+        if let Ok(mut g) = self.live_tier0.write() {
+            *g = new_tier0;
+        }
+        self.policy.reload_config(new_cfg.policy);
+        self.span_cache.clear();
+
+        self.telemetry.push_event(
+            EventLevel::Info,
+            None,
+            format!(
+                "Hot-reload applied: auth_keys={} admin_keys={} custom_terms={} policy={} (inj>={:.2}, mcp>={:.2})",
+                summary.auth_keys_count,
+                summary.admin_keys_count,
+                summary.custom_terms_count,
+                summary.policy_profile,
+                summary.injection_block_threshold,
+                summary.tool_poisoning_block_threshold,
+            ),
+        );
+
+        Ok(summary)
+    }
 }
 
 pub fn build_data_router(state: Arc<GatewayState>) -> Router {
@@ -139,6 +262,7 @@ pub fn build_data_router(state: Arc<GatewayState>) -> Router {
         .route("/mcp/{server_id}", post(mcp_http::handle_mcp_http))
         .route("/v1/models", get(handle_models))
         .route("/healthz", get(handle_healthz))
+        .route("/readyz", get(handle_readyz))
         .with_state(state)
 }
 
@@ -160,6 +284,7 @@ pub fn build_admin_router(state: Arc<GatewayState>) -> Router {
         )
         .route("/_admin/audit/verify", get(handle_audit_verify))
         .route("/_admin/playground", post(handle_playground))
+        .route("/_admin/reload", post(handle_admin_reload))
         .route("/metrics", get(handle_metrics))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -170,6 +295,7 @@ pub fn build_admin_router(state: Arc<GatewayState>) -> Router {
         .route("/", get(|| async { Redirect::temporary("/_ui") }))
         .route("/_ui", get(handle_admin_ui))
         .route("/healthz", get(handle_healthz))
+        .route("/readyz", get(handle_readyz))
         .merge(protected)
         .with_state(state)
 }
@@ -201,8 +327,9 @@ async fn admin_auth_middleware(
 ) -> Response {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
+    let admin_auth = state.current_admin_auth();
 
-    if path == "/metrics" && state.config.admin_auth.allow_metrics_unauthenticated {
+    if path == "/metrics" && admin_auth.allow_metrics_unauthenticated {
         req.extensions_mut().insert(AdminIdentity {
             user: "prometheus-scraper".to_string(),
             role: AdminRole::Auditor,
@@ -211,7 +338,7 @@ async fn admin_auth_middleware(
         return next.run(req).await;
     }
 
-    if !state.config.admin_auth.require_auth {
+    if !admin_auth.require_auth {
         req.extensions_mut().insert(AdminIdentity {
             user: "local-dev".to_string(),
             role: AdminRole::Admin,
@@ -245,7 +372,7 @@ async fn admin_auth_middleware(
         return resp;
     };
 
-    let Some(identity) = state.config.authenticate_admin(token) else {
+    let Some(identity) = admin_auth.authenticate(token) else {
         state.telemetry.push_event(
             EventLevel::Policy,
             None,
@@ -278,6 +405,12 @@ async fn admin_auth_middleware(
     // Enforce least-privilege RBAC per Control Plane route
     let required_role: Option<&str> = if method == Method::DELETE && path.starts_with("/_admin/mcp/pins/") {
         if !identity.role.can_mutate_pins() {
+            Some("admin")
+        } else {
+            None
+        }
+    } else if method == Method::POST && path == "/_admin/reload" {
+        if !identity.role.can_reload() {
             Some("admin")
         } else {
             None
@@ -336,10 +469,11 @@ async fn handle_admin_me(
     State(state): State<Arc<GatewayState>>,
     Extension(admin): Extension<AdminIdentity>,
 ) -> impl IntoResponse {
+    let admin_auth = state.current_admin_auth();
     (
         StatusCode::OK,
         axum::Json(json!({
-            "auth_required": state.config.admin_auth.require_auth,
+            "auth_required": admin_auth.require_auth,
             "user": admin.user,
             "role": admin.role.as_str(),
             "actor": admin.display_actor(),
@@ -349,13 +483,95 @@ async fn handle_admin_me(
                 "can_use_playground": admin.role.can_use_playground(),
                 "can_decide_hitl": admin.role.can_decide_hitl(),
                 "can_mutate_pins": admin.role.can_mutate_pins(),
+                "can_reload": admin.role.can_reload(),
             }
         })),
     )
 }
 
+async fn handle_admin_reload(
+    State(state): State<Arc<GatewayState>>,
+    Extension(admin): Extension<AdminIdentity>,
+) -> Response {
+    let actor = admin.display_actor();
+    match state.reload_from_disk() {
+        Ok(summary) => {
+            state.telemetry.record_admin_audit(
+                &actor,
+                &admin.auth_source,
+                "admin:config_reload",
+                state
+                    .config_path
+                    .as_deref()
+                    .and_then(|p| p.to_str())
+                    .unwrap_or("config"),
+                "reloaded",
+                200,
+                Some(format!(
+                    "auth_keys={} admin_keys={} custom_terms={} policy={}",
+                    summary.auth_keys_count,
+                    summary.admin_keys_count,
+                    summary.custom_terms_count,
+                    summary.policy_profile
+                )),
+            );
+            (
+                StatusCode::OK,
+                axum::Json(json!({
+                    "status": "reloaded",
+                    "decided_by": actor,
+                    "summary": summary
+                })),
+            )
+                .into_response()
+        }
+        Err(err) => {
+            state.telemetry.record_admin_audit(
+                &actor,
+                &admin.auth_source,
+                "admin:config_reload",
+                "config",
+                "failed",
+                400,
+                Some(err.to_string()),
+            );
+            (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({
+                    "error": err.to_string()
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub async fn run_servers(config: AegisConfig) -> Result<()> {
+    run_servers_with_path(config, None).await
+}
+
+pub async fn run_servers_with_path(
+    config: AegisConfig,
+    config_path: Option<PathBuf>,
+) -> Result<()> {
     config.validate()?;
+
+    let data_tls = if config.server.data_tls.enabled {
+        Some(
+            tls::build_tls_acceptor(&config.server.data_tls)
+                .context("failed to build Data Plane TLS acceptor")?,
+        )
+    } else {
+        None
+    };
+    let admin_tls = if config.server.admin_tls.enabled {
+        Some(
+            tls::build_tls_acceptor(&config.server.admin_tls)
+                .context("failed to build Control Plane TLS acceptor")?,
+        )
+    } else {
+        None
+    };
 
     let data_listener = TcpListener::bind(config.server.data_bind)
         .await
@@ -372,7 +588,18 @@ pub async fn run_servers(config: AegisConfig) -> Result<()> {
         })?;
     let admin_local_addr = admin_listener.local_addr()?;
 
-    let state = GatewayState::new(config, data_local_addr)?;
+    let grace_period = Duration::from_secs(config.server.shutdown_grace_secs.max(1));
+    let data_scheme = if data_tls.is_some() { "https" } else { "http" };
+    let admin_scheme = if admin_tls.is_some() { "https" } else { "http" };
+    let data_mtls = config.server.data_tls.enabled
+        && config
+            .server
+            .data_tls
+            .client_ca_path
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+
+    let state = GatewayState::new_with_config_path(config, data_local_addr, config_path)?;
 
     // Periodic vault & policy session TTL eviction (zeroizes expired encrypted sessions in RAM)
     let vault_bg = Arc::clone(&state.vault);
@@ -386,42 +613,118 @@ pub async fn run_servers(config: AegisConfig) -> Result<()> {
         }
     });
 
+    // Graceful shutdown (SIGINT/SIGTERM) + SIGHUP hot-reload watcher
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let signal_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut sigterm = signal(SignalKind::terminate()).ok();
+            let mut sighup = signal(SignalKind::hangup()).ok();
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {
+                        info!("Received SIGINT — marking /readyz=503 and initiating graceful drain");
+                        signal_state.set_ready(false);
+                        let _ = shutdown_tx.send(true);
+                        break;
+                    }
+                    _ = async {
+                        if let Some(ref mut s) = sigterm {
+                            s.recv().await
+                        } else {
+                            std::future::pending::<Option<()>>().await
+                        }
+                    } => {
+                        info!("Received SIGTERM — marking /readyz=503 and initiating graceful drain");
+                        signal_state.set_ready(false);
+                        let _ = shutdown_tx.send(true);
+                        break;
+                    }
+                    _ = async {
+                        if let Some(ref mut s) = sighup {
+                            s.recv().await
+                        } else {
+                            std::future::pending::<Option<()>>().await
+                        }
+                    } => {
+                        match signal_state.reload_from_disk() {
+                            Ok(summary) => {
+                                info!("SIGHUP hot-reload applied: {summary:?}");
+                                signal_state.telemetry.record_admin_audit(
+                                    "sighup-signal",
+                                    "unix_signal",
+                                    "admin:config_reload",
+                                    "sighup",
+                                    "reloaded",
+                                    200,
+                                    None,
+                                );
+                            }
+                            Err(err) => {
+                                warn!("SIGHUP hot-reload rejected (keeping active config): {err}");
+                                signal_state.telemetry.push_event(
+                                    EventLevel::Warn,
+                                    None,
+                                    format!("SIGHUP hot-reload rejected: {err}"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+            signal_state.set_ready(false);
+            let _ = shutdown_tx.send(true);
+        }
+    });
+
     state.telemetry.push_event(
         EventLevel::Info,
         None,
         format!(
-            "aegis-gw started | data={} | admin=http://{}/_ui | mode={:?} | default_upstream={}",
-            data_local_addr,
-            admin_local_addr,
+            "aegis-gw started | data={data_scheme}://{data_local_addr}{} | admin={admin_scheme}://{admin_local_addr}/_ui | mode={:?} | default_upstream={}",
+            if data_mtls { " (mTLS)" } else { "" },
             state.config.routing.default_mode,
             state.config.routing.default_upstream
         ),
     );
 
     info!(
-        "aegis-gw Data Plane listening on http://{}",
-        data_local_addr
+        "aegis-gw Data Plane listening on {}://{}{}",
+        data_scheme,
+        data_local_addr,
+        if data_mtls { " (mTLS enforced)" } else { "" }
     );
     info!(
-        "aegis-gw Control Plane UI on http://{}/_ui (metrics: /metrics)",
-        admin_local_addr
+        "aegis-gw Control Plane UI on {}://{}/_ui (metrics: /metrics, readyz: /readyz)",
+        admin_scheme, admin_local_addr
     );
 
-    let data_app = build_data_router(Arc::clone(&state))
-        .into_make_service_with_connect_info::<SocketAddr>();
+    let data_app = build_data_router(Arc::clone(&state));
     let admin_app = build_admin_router(Arc::clone(&state));
 
     tokio::try_join!(
-        async {
-            axum::serve(data_listener, data_app)
-                .await
-                .context("data plane server error")
-        },
-        async {
-            axum::serve(admin_listener, admin_app)
-                .await
-                .context("control plane server error")
-        }
+        tls::serve_with_tls_and_shutdown(
+            data_listener,
+            data_app,
+            data_tls,
+            shutdown_rx.clone(),
+            grace_period,
+            "data-plane",
+        ),
+        tls::serve_with_tls_and_shutdown(
+            admin_listener,
+            admin_app,
+            admin_tls,
+            shutdown_rx,
+            grace_period,
+            "control-plane",
+        ),
     )?;
 
     Ok(())
@@ -429,6 +732,40 @@ pub async fn run_servers(config: AegisConfig) -> Result<()> {
 
 async fn handle_healthz() -> impl IntoResponse {
     (StatusCode::OK, axum::Json(json!({ "status": "ok" })))
+}
+
+async fn handle_readyz(State(state): State<Arc<GatewayState>>) -> Response {
+    if !state.is_ready() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(json!({
+                "status": "draining",
+                "ready": false
+            })),
+        )
+            .into_response();
+    }
+    if state.config.semantic.enabled && !state.semantic.is_active() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(json!({
+                "status": "tier1_unavailable",
+                "ready": false
+            })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        axum::Json(json!({
+            "status": "ready",
+            "ready": true,
+            "tier1_active": state.semantic.is_active(),
+            "data_tls": state.config.server.data_tls.enabled,
+            "admin_tls": state.config.server.admin_tls.enabled,
+        })),
+    )
+        .into_response()
 }
 
 async fn handle_models(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
@@ -494,18 +831,20 @@ async fn handle_security_overview(State(state): State<Arc<GatewayState>>) -> imp
     let armed_trifecta = sessions.iter().filter(|s| s.lethal_trifecta_armed).count();
     let pins = state.mcp.pins().list_pins();
     let quarantined = state.mcp.pins().list_quarantined();
+    let pol = state.policy.config();
+    let admin_auth = state.current_admin_auth();
     (
         StatusCode::OK,
         axum::Json(json!({
             "server_profile": format!("{:?}", state.config.server.profile),
-            "policy_profile": format!("{:?}", state.config.policy.profile),
-            "enforce_lethal_trifecta": state.config.policy.enforce_lethal_trifecta,
-            "trifecta_action": format!("{:?}", state.config.policy.trifecta_action),
-            "hitl_timeout_secs": state.config.policy.hitl_timeout_secs,
+            "policy_profile": format!("{:?}", pol.profile),
+            "enforce_lethal_trifecta": pol.enforce_lethal_trifecta,
+            "trifecta_action": format!("{:?}", pol.trifecta_action),
+            "hitl_timeout_secs": pol.hitl_timeout_secs,
             "tier1_active": state.semantic.is_active(),
             "tier1_model_version": tier1_model_label(&state),
-            "injection_block_threshold": state.config.policy.injection_block_threshold,
-            "tool_poisoning_block_threshold": state.config.policy.tool_poisoning_block_threshold,
+            "injection_block_threshold": pol.injection_block_threshold,
+            "tool_poisoning_block_threshold": pol.tool_poisoning_block_threshold,
             "pending_hitl_count": state.hitl.pending_count(),
             "active_taint_sessions": sessions.len(),
             "armed_trifecta_sessions": armed_trifecta,
@@ -514,7 +853,10 @@ async fn handle_security_overview(State(state): State<Arc<GatewayState>>) -> imp
             "mcp_quarantined_count": quarantined.len(),
             "audit_hash_chain": state.config.telemetry.audit_hash_chain,
             "audit_jsonl_path": state.config.telemetry.audit_jsonl_path.as_deref().unwrap_or(""),
-            "admin_auth_required": state.config.admin_auth.require_auth,
+            "admin_auth_required": admin_auth.require_auth,
+            "data_tls_enabled": state.config.server.data_tls.enabled,
+            "admin_tls_enabled": state.config.server.admin_tls.enabled,
+            "ready": state.is_ready(),
         })),
     )
 }
@@ -555,7 +897,7 @@ async fn handle_hitl_decide(
 ) -> Response {
     let approved = input.approved;
     // Immutable approver attribution: when Control Plane auth is enabled, NEVER trust client-supplied `operator`.
-    let operator = if state.config.admin_auth.require_auth {
+    let operator = if state.current_admin_auth().require_auth {
         let verified = admin.display_actor();
         input.operator = verified.clone();
         verified
@@ -760,8 +1102,9 @@ async fn handle_playground(
     State(state): State<Arc<GatewayState>>,
     axum::Json(req): axum::Json<PlaygroundReq>,
 ) -> Response {
+    let tier0 = state.current_tier0();
     let t0 = Instant::now();
-    let tier0_spans = state.tier0.scan(&req.text);
+    let tier0_spans = tier0.scan(&req.text);
     let uni = scan_invisible_unicode(&req.text);
     let tier0_us = t0.elapsed().as_micros() as u64;
 
@@ -789,8 +1132,9 @@ async fn handle_playground(
         tier0_spans
     };
 
-    let inj_thr = state.config.policy.injection_block_threshold;
-    let mcp_thr = state.config.policy.tool_poisoning_block_threshold;
+    let pol = state.policy.config();
+    let inj_thr = pol.injection_block_threshold;
+    let mcp_thr = pol.tool_poisoning_block_threshold;
 
     let tv = Instant::now();
     let (anonymized, redactions) =

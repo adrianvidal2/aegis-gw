@@ -2,13 +2,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aegis_core::{EntityKind, GatewayMode, Priority, SemanticReport};
+use aegis_core::{EntityKind, GatewayMode, MtlsPeerIdentity, Priority, SemanticReport};
 use aegis_telemetry::{
     EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord, resolve_local_tcp_peer,
 };
 use aegis_vault::StreamRehydrator;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
@@ -30,13 +30,14 @@ use crate::scheduler::SchedulerError;
 pub async fn handle_anthropic_messages(
     State(state): State<Arc<GatewayState>>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    mtls: Option<Extension<MtlsPeerIdentity>>,
     headers: HeaderMap,
     body_bytes: Bytes,
 ) -> Response {
     let ingress_start = Instant::now();
 
     let (identity, needs_async_peer_lookup, key_priority, key_max_tokens_cap, key_rpm_limit) =
-        match resolve_identity_fast(&state, peer_addr, &headers) {
+        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)) {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -828,7 +829,7 @@ async fn process_text_field(
     let (analysis, cache_hit, t0_u, t1_u) = state
         .span_cache
         .analyze_cached(
-            &state.tier0,
+            &state.current_tier0(),
             state.semantic.as_ref(),
             s,
             state.config.semantic.fail_closed_on_error,

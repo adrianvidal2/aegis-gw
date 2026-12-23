@@ -34,6 +34,7 @@ impl Priority {
 #[serde(rename_all = "snake_case")]
 pub enum AuthSource {
     ApiKey,
+    MtlsCert,
     TrustedHeader,
     LocalProcUid,
     Anonymous,
@@ -43,11 +44,19 @@ impl AuthSource {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::ApiKey => "api_key",
+            Self::MtlsCert => "mtls_cert",
             Self::TrustedHeader => "trusted_header",
             Self::LocalProcUid => "local_proc_uid",
             Self::Anonymous => "anonymous",
         }
     }
+}
+
+/// Verified mTLS X.509 client certificate identity extracted at the TLS handshake layer.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MtlsPeerIdentity {
+    pub subject_cn: String,
+    pub fingerprint_blake3: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -81,6 +90,10 @@ impl AdminRole {
     }
 
     pub fn can_mutate_pins(&self) -> bool {
+        matches!(self, Self::Admin)
+    }
+
+    pub fn can_reload(&self) -> bool {
         matches!(self, Self::Admin)
     }
 }

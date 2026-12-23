@@ -1,3 +1,5 @@
+use std::sync::RwLock;
+
 use aegis_core::{
     ConfidentialityLevel, EntityKind, IntegrityLevel, PolicyConfig, PolicyDecision, PolicyProfile,
     SemanticReport, ToolCapability, TrifectaAction,
@@ -25,18 +27,31 @@ impl PolicyVerdict {
 /// Deterministic Information Flow Control (IFC) & security policy engine.
 /// Evaluates ingress segments (prompts, tool outputs) and egress tool calls in < 50 μs.
 pub struct PolicyEngine {
-    config: PolicyConfig,
+    config: RwLock<PolicyConfig>,
     tracker: SessionTaintTracker,
 }
 
 impl PolicyEngine {
     pub fn new(config: PolicyConfig) -> Self {
         let tracker = SessionTaintTracker::new(config.session_ttl_secs, config.max_sessions);
-        Self { config, tracker }
+        Self {
+            config: RwLock::new(config),
+            tracker,
+        }
     }
 
-    pub fn config(&self) -> &PolicyConfig {
-        &self.config
+    pub fn config(&self) -> PolicyConfig {
+        self.config
+            .read()
+            .expect("policy config rwlock poisoned")
+            .clone()
+    }
+
+    /// Hot-reloads policy rules & thresholds atomically while preserving all active IFC taint sessions.
+    pub fn reload_config(&self, new_cfg: PolicyConfig) {
+        if let Ok(mut guard) = self.config.write() {
+            *guard = new_cfg;
+        }
     }
 
     pub fn active_sessions(&self) -> usize {
@@ -66,12 +81,13 @@ impl PolicyEngine {
         detected_entities: &[EntityKind],
         semantic: Option<&SemanticReport>,
     ) -> PolicyVerdict {
+        let cfg = self.config();
         // 1. Update confidentiality from detected entities
         self.tracker.record_entities(session_id, detected_entities);
 
         // 2. Determine integrity & confidentiality from explicit tool rule or message role
         if let Some(tool_name) = source_name
-            && let Some(rule) = self.config.tools.get(tool_name)
+            && let Some(rule) = cfg.tools.get(tool_name)
         {
             if let Some(conf) = rule.confidentiality {
                 self.tracker.record_confidentiality(session_id, conf);
@@ -83,7 +99,7 @@ impl PolicyEngine {
         } else if role.eq_ignore_ascii_case("tool") || role.eq_ignore_ascii_case("tool_result") {
             // Tool outputs default to UntrustedExternal unless explicitly whitelisted as trusted
             let trust_override = source_name
-                .and_then(|n| self.config.tools.get(n))
+                .and_then(|n| cfg.tools.get(n))
                 .and_then(|r| r.trust_level);
             let is_trusted = matches!(
                 trust_override,
@@ -98,7 +114,7 @@ impl PolicyEngine {
         }
 
         // 3. Check invisible Unicode prompt smuggling / BiDi Trojan Source
-        if self.config.block_invisible_unicode {
+        if cfg.block_invisible_unicode {
             let uni = scan_invisible_unicode(text);
             if uni.is_suspicious() {
                 let taint = self.tracker.snapshot(session_id);
@@ -106,7 +122,7 @@ impl PolicyEngine {
                     "suspicious invisible unicode controls in {role} payload (tags={}, bidi={}, zw={})",
                     uni.tag_chars, uni.bidi_controls, uni.zero_width_chars
                 );
-                let decision = if self.config.profile == PolicyProfile::Permissive {
+                let decision = if cfg.profile == PolicyProfile::Permissive {
                     PolicyDecision::AuditOnly {
                         rule: "ifc:unicode_smuggling".to_string(),
                         reason,
@@ -135,24 +151,24 @@ impl PolicyEngine {
                 || role.eq_ignore_ascii_case("tool_result");
 
             if is_tool_role
-                && sem.tool_poisoning_score >= self.config.tool_poisoning_block_threshold
+                && sem.tool_poisoning_score >= cfg.tool_poisoning_block_threshold
             {
                 let reason = format!(
                     "tool poisoning score {:.2} >= threshold {:.2}",
-                    sem.tool_poisoning_score, self.config.tool_poisoning_block_threshold
+                    sem.tool_poisoning_score, cfg.tool_poisoning_block_threshold
                 );
                 return PolicyVerdict {
-                    decision: self.enforce_or_audit("tier1:tool_poisoning", reason),
+                    decision: self.enforce_or_audit(&cfg, "tier1:tool_poisoning", reason),
                     taint,
                 };
             }
-            if sem.injection_score >= self.config.injection_block_threshold {
+            if sem.injection_score >= cfg.injection_block_threshold {
                 let reason = format!(
                     "prompt injection score {:.2} >= threshold {:.2}",
-                    sem.injection_score, self.config.injection_block_threshold
+                    sem.injection_score, cfg.injection_block_threshold
                 );
                 return PolicyVerdict {
-                    decision: self.enforce_or_audit("tier1:prompt_injection", reason),
+                    decision: self.enforce_or_audit(&cfg, "tier1:prompt_injection", reason),
                     taint,
                 };
             }
@@ -169,13 +185,15 @@ impl PolicyEngine {
         tool_name: &str,
         arguments: &str,
     ) -> PolicyVerdict {
+        let cfg = self.config();
         // 1. Block invisible unicode smuggling inside generated tool arguments
-        if self.config.block_invisible_unicode {
+        if cfg.block_invisible_unicode {
             let uni = scan_invisible_unicode(arguments);
             if uni.is_suspicious() {
                 let taint = self.tracker.snapshot(session_id);
                 return PolicyVerdict {
                     decision: self.enforce_or_audit(
+                        &cfg,
                         "ifc:tool_arg_unicode_smuggling",
                         format!(
                             "tool '{tool_name}' arguments contain suspicious invisible unicode (tags={}, bidi={}, zw={})",
@@ -192,7 +210,7 @@ impl PolicyEngine {
         let high_risk_cap = caps.iter().copied().find(ToolCapability::is_high_risk_sink);
 
         // 2. Deterministic Lethal Trifecta check
-        if self.config.enforce_lethal_trifecta
+        if cfg.enforce_lethal_trifecta
             && taint.max_confidentiality >= ConfidentialityLevel::Confidential
             && taint.tainted_by_untrusted
             && let Some(cap) = high_risk_cap
@@ -206,7 +224,7 @@ impl PolicyEngine {
                 "Lethal Trifecta triggered for tool '{tool_name}' (cap={cap:?}): session confidentiality={} + tainted_by=[{sources}]",
                 taint.max_confidentiality.as_str()
             );
-            let decision = match self.config.trifecta_action {
+            let decision = match cfg.trifecta_action {
                 TrifectaAction::Deny => PolicyDecision::Deny {
                     rule: "ifc:lethal_trifecta".to_string(),
                     reason,
@@ -224,7 +242,7 @@ impl PolicyEngine {
         }
 
         // 3. In StrictEu profile, also guard Secret sessions calling Financial/Exec sinks after any taint
-        if self.config.profile == PolicyProfile::StrictEu
+        if cfg.profile == PolicyProfile::StrictEu
             && taint.max_confidentiality >= ConfidentialityLevel::Secret
             && caps
                 .iter()
@@ -246,7 +264,8 @@ impl PolicyEngine {
     }
 
     pub fn resolve_tool_capabilities(&self, tool_name: &str) -> Vec<ToolCapability> {
-        if let Some(rule) = self.config.tools.get(tool_name)
+        let cfg = self.config();
+        if let Some(rule) = cfg.tools.get(tool_name)
             && !rule.capabilities.is_empty()
         {
             return rule.capabilities.clone();
@@ -254,8 +273,8 @@ impl PolicyEngine {
         classify_tool_capabilities(tool_name)
     }
 
-    fn enforce_or_audit(&self, rule: &str, reason: String) -> PolicyDecision {
-        if self.config.profile == PolicyProfile::Permissive {
+    fn enforce_or_audit(&self, cfg: &PolicyConfig, rule: &str, reason: String) -> PolicyDecision {
+        if cfg.profile == PolicyProfile::Permissive {
             PolicyDecision::AuditOnly {
                 rule: rule.to_string(),
                 reason,
