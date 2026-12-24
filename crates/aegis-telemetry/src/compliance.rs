@@ -27,6 +27,8 @@ pub struct GovernanceEventSummary {
 pub struct ComplianceReport {
     pub generated_at: DateTime<Utc>,
     pub aegis_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engagement_filter: Option<String>,
     pub audit_integrity: MultiFileAuditReport,
     pub period_start: Option<DateTime<Utc>>,
     pub period_end: Option<DateTime<Utc>>,
@@ -48,6 +50,19 @@ pub struct ComplianceReport {
 /// Generates a verifiable DPO / CISO compliance evidence report from a single audit ledger
 /// or an entire rotated BLAKE3 audit directory.
 pub fn generate_compliance_report(path: &Path) -> Result<ComplianceReport> {
+    generate_compliance_report_filtered(path, None)
+}
+
+/// Generates a verifiable compliance evidence report optionally filtered to a single client
+/// `engagement_id` (while still cryptographically verifying the complete BLAKE3 hash-chain).
+pub fn generate_compliance_report_filtered(
+    path: &Path,
+    engagement_filter: Option<&str>,
+) -> Result<ComplianceReport> {
+    let eng_filter = engagement_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     let files: Vec<PathBuf> = if path.is_dir() {
         discover_audit_chain_files(path, None)?
     } else if path.exists() {
@@ -112,6 +127,11 @@ pub fn generate_compliance_report(path: &Path) -> Result<ComplianceReport> {
             let Ok(rec) = serde_json::from_str::<AuditRecord>(trimmed) else {
                 continue;
             };
+            if let Some(ref wanted_eng) = eng_filter
+                && rec.engagement_id.as_deref() != Some(wanted_eng.as_str())
+            {
+                continue;
+            }
             total_records += 1;
             if period_start.is_none_or(|s| rec.timestamp < s) {
                 period_start = Some(rec.timestamp);
@@ -180,6 +200,7 @@ pub fn generate_compliance_report(path: &Path) -> Result<ComplianceReport> {
     Ok(ComplianceReport {
         generated_at: Utc::now(),
         aegis_version: env!("CARGO_PKG_VERSION").to_string(),
+        engagement_filter: eng_filter,
         audit_integrity: integrity,
         period_start,
         period_end,
@@ -205,6 +226,9 @@ pub fn render_compliance_markdown(rep: &ComplianceReport) -> String {
     out.push_str("# Aegis-GW — Informe de Evidencia de Cumplimiento (RGPD / NIS2 / EU AI Act)\n\n");
     out.push_str(&format!("- **Generado:** `{}`\n", rep.generated_at.to_rfc3339()));
     out.push_str(&format!("- **Versión Aegis-GW:** `{}`\n", rep.aegis_version));
+    if let Some(ref eng) = rep.engagement_filter {
+        out.push_str(&format!("- **Proyecto / Engagement auditado:** `{eng}`\n"));
+    }
     if let (Some(s), Some(e)) = (rep.period_start, rep.period_end) {
         out.push_str(&format!(
             "- **Periodo auditado:** `{}` → `{}`\n",

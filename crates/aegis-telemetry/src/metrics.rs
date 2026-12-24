@@ -109,6 +109,8 @@ pub struct RequestSnapshot {
     pub policy_decision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engagement_id: Option<String>,
     pub error: Option<String>,
 }
 
@@ -151,6 +153,8 @@ pub struct AuditRecord {
     pub policy_decision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engagement_id: Option<String>,
     pub error: Option<String>,
 }
 
@@ -350,6 +354,14 @@ impl TelemetryStore {
         }
     }
 
+    pub fn set_request_engagement(&self, id: u64, engagement_id: Option<String>) {
+        if let Some(eng) = engagement_id
+            && let Some(mut req) = self.active_requests.get_mut(&id)
+        {
+            req.engagement_id = Some(eng);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn start_request(
         &self,
@@ -405,6 +417,7 @@ impl TelemetryStore {
             redacted_entities,
             policy_decision: Some("allow".to_string()),
             policy_rule: None,
+            engagement_id: None,
             error: None,
         };
         self.active_requests.insert(id, snap);
@@ -655,6 +668,7 @@ impl TelemetryStore {
                 redacted_entities: req.redacted_entities,
                 policy_decision: req.policy_decision.clone(),
                 policy_rule: req.policy_rule.clone(),
+                engagement_id: req.engagement_id.clone(),
                 error,
             };
             let _ = tx.send(record);
@@ -722,6 +736,7 @@ impl TelemetryStore {
                 redacted_entities: 0,
                 policy_decision: Some(outcome.to_string()),
                 policy_rule: Some(action.to_string()),
+                engagement_id: None,
                 error: detail,
             };
             let _ = tx.send(record);
@@ -1063,6 +1078,7 @@ fn spawn_audit_writer(
                         redacted_entities: 0,
                         policy_decision: Some("rotated".to_string()),
                         policy_rule: Some("audit:chain_continuation".to_string()),
+                        engagement_id: None,
                         error: None,
                     };
                     if let Ok(anchor_hash) = seal_audit_record(&mut anchor, next_seq, &prev_hash) {

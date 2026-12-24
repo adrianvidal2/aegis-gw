@@ -44,6 +44,20 @@ impl SpanCache {
         *hasher.finalize().as_bytes()
     }
 
+    fn pairwise_cache_key(
+        model_version_hash: &[u8; 32],
+        user_goal: &str,
+        untrusted_data: &str,
+    ) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(model_version_hash);
+        hasher.update(b"pw\0");
+        hasher.update(user_goal.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(untrusted_data.as_bytes());
+        *hasher.finalize().as_bytes()
+    }
+
     /// Scans `text` using `tier0` on cache miss, or returns cached spans in ~1 μs on cache hit.
     /// Returns `(spans, was_cache_hit)`.
     pub fn scan_cached(&self, tier0: &Tier0Engine, text: &str) -> (Arc<Vec<Span>>, bool) {
@@ -163,6 +177,110 @@ impl SpanCache {
                 if semantic.is_active()
                     && let Ok(rep) = semantic.analyze(&dec.text, &dec_t0).await
                 {
+                    tier1_us += rep.inference_us;
+                    injection_score = injection_score.max(rep.injection_score);
+                    tool_poisoning_score = tool_poisoning_score.max(rep.tool_poisoning_score);
+                }
+            }
+        }
+
+        let analysis = CachedAnalysis {
+            spans: Arc::new(final_spans),
+            injection_score,
+            tool_poisoning_score,
+        };
+        self.insert_bounded(key, analysis.clone());
+        Ok((analysis, false, tier0_us, tier1_us))
+    }
+
+    /// Pairwise Task-Drift analysis (`(user_goal, untrusted_data)`) for untrusted tool outputs,
+    /// `function_call_output`, `tool_result`, and `functionResponse`.
+    /// When the loaded Tier-1 model does not advertise `supports_pairwise()` (e.g. `v5`) or
+    /// `user_goal` is empty, delegates transparently to `analyze_cached`.
+    pub async fn analyze_pairwise_cached(
+        &self,
+        tier0: &Tier0Engine,
+        semantic: &dyn SemanticDetector,
+        user_goal: Option<&str>,
+        untrusted_data: &str,
+        fail_closed_on_error: bool,
+    ) -> Result<(CachedAnalysis, bool, u64, u64)> {
+        let Some(goal) = user_goal.map(str::trim).filter(|g| !g.is_empty()) else {
+            return self
+                .analyze_cached(tier0, semantic, untrusted_data, fail_closed_on_error)
+                .await;
+        };
+        if !semantic.is_active() || !semantic.supports_pairwise() {
+            return self
+                .analyze_cached(tier0, semantic, untrusted_data, fail_closed_on_error)
+                .await;
+        }
+
+        let model_hash = semantic.model_version_hash();
+        let key = Self::pairwise_cache_key(&model_hash, goal, untrusted_data);
+        if let Some(hit) = self.entries.get(&key) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Ok((hit.value().clone(), true, 0, 0));
+        }
+
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        let t0 = Instant::now();
+        let t0_spans = tier0.scan(untrusted_data);
+        let tier0_us = t0.elapsed().as_micros() as u64;
+
+        let mut tier1_us = 0u64;
+        let mut final_spans = t0_spans;
+        let mut injection_score = 0.0f32;
+        let mut tool_poisoning_score = 0.0f32;
+
+        match semantic.analyze_pairwise(goal, untrusted_data, &final_spans).await {
+            Ok(SemanticReport {
+                spans: t1_spans,
+                injection_score: inj,
+                tool_poisoning_score: pois,
+                inference_us,
+            }) => {
+                tier1_us = inference_us;
+                injection_score = inj;
+                tool_poisoning_score = pois;
+                if !t1_spans.is_empty() {
+                    final_spans =
+                        merge_tier0_and_tier1_spans(untrusted_data, &final_spans, t1_spans);
+                }
+            }
+            Err(err) => {
+                if fail_closed_on_error {
+                    return Err(err);
+                }
+                tracing::warn!("Tier-1 pairwise semantic inference failed (fail-open): {err}");
+            }
+        }
+
+        // Preserve anti-evasion secondary views on untrusted tool output
+        let evasion = inspect_evasions(untrusted_data);
+        if evasion.has_secondary_views() {
+            if let Some(ref canon) = evasion.canonical_view {
+                let canon_t0 = tier0.scan(canon);
+                if (evasion.mixed_script_tokens > 0 || evasion.homoglyph_count >= 4)
+                    && obfuscated_text_has_injection_directive(canon).is_some()
+                {
+                    injection_score = injection_score.max(0.97);
+                }
+                if let Ok(rep) = semantic.analyze_pairwise(goal, canon, &canon_t0).await {
+                    tier1_us += rep.inference_us;
+                    injection_score = injection_score.max(rep.injection_score);
+                    tool_poisoning_score = tool_poisoning_score.max(rep.tool_poisoning_score);
+                }
+            }
+            for dec in &evasion.decoded_payloads {
+                let dec_t0 = tier0.scan(&dec.text);
+                if dec_t0.iter().any(|s| s.kind == EntityKind::SecretKey) {
+                    injection_score = injection_score.max(0.96);
+                }
+                if obfuscated_text_has_injection_directive(&dec.text).is_some() {
+                    injection_score = injection_score.max(0.98);
+                }
+                if let Ok(rep) = semantic.analyze_pairwise(goal, &dec.text, &dec_t0).await {
                     tier1_us += rep.inference_us;
                     injection_score = injection_score.max(rep.injection_score);
                     tool_poisoning_score = tool_poisoning_score.max(rep.tool_poisoning_score);

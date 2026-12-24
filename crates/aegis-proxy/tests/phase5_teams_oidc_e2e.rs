@@ -196,6 +196,7 @@ async fn e2e_oidc_jwks_and_per_team_policies_with_unlimited_and_finite_budgets()
             trifecta_action: None,
             daily_token_budget: None, // Unlimited!
             dlp: None,
+            security_audit_mode: false,
         },
     );
     // Team 2: contractors -> allowed_models = ["qwen4"], denied_tools = ["shell_exec"], budget = 100 tokens
@@ -209,6 +210,7 @@ async fn e2e_oidc_jwks_and_per_team_policies_with_unlimited_and_finite_budgets()
             trifecta_action: None,
             daily_token_budget: Some(100),
             dlp: None,
+            security_audit_mode: false,
         },
     );
 

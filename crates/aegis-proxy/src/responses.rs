@@ -24,8 +24,9 @@ use zeroize::Zeroizing;
 
 use crate::GatewayState;
 use crate::completions::{
-    attach_aegis_headers, enforce_team_ingress_policy, json_error, parse_mode_header,
-    policy_blocked_error, resolve_identity_fast, resolve_session_id, truncate_preview,
+    attach_aegis_headers, enforce_team_ingress_policy, extract_engagement_id, json_error,
+    parse_mode_header, policy_blocked_error, resolve_identity_fast, resolve_session_id,
+    scope_session_with_engagement, truncate_preview,
 };
 use crate::dlp_guard::{inspect_inline_attachments, is_session_tainted, session_known_values};
 use crate::output_guard::apply_output_guard;
@@ -113,7 +114,14 @@ pub(crate) async fn handle_openai_responses_with_override(
             Err(resp) => return resp,
         };
 
-    let session_id = resolve_session_id(&headers, &identity, &payload);
+    let engagement_id = match extract_engagement_id(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let session_id = scope_session_with_engagement(
+        resolve_session_id(&headers, &identity, &payload),
+        engagement_id.as_deref(),
+    );
     if let Some(ref ha) = state.ha_sync {
         ha.pull_vault_if_missing(&state.vault, &session_id).await;
     }
@@ -378,6 +386,9 @@ pub(crate) async fn handle_openai_responses_with_override(
         vault_us,
         redacted_count,
     );
+    state
+        .telemetry
+        .set_request_engagement(req_id, engagement_id.clone());
 
     if needs_async_peer_lookup {
         let tel = Arc::clone(&state.telemetry);
@@ -768,6 +779,8 @@ async fn inspect_and_anonymize_responses_payload(
             session_id,
             "system",
             None,
+            None,
+            team_policy,
             &instr,
             do_anonymize,
             redaction_summaries,
@@ -793,6 +806,8 @@ async fn inspect_and_anonymize_responses_payload(
             session_id,
             "user",
             None,
+            None,
+            team_policy,
             &s,
             do_anonymize,
             redaction_summaries,
@@ -808,6 +823,7 @@ async fn inspect_and_anonymize_responses_payload(
         return Ok(modified);
     }
 
+    let mut last_user_goal: Option<String> = None;
     if let Some(items) = payload.get_mut("input").and_then(Value::as_array_mut) {
         for item in items.iter_mut() {
             let item_type = item
@@ -827,12 +843,14 @@ async fn inspect_and_anonymize_responses_payload(
                         .and_then(Value::as_str)
                         .map(ToString::to_string)
                     {
-                        // CRITICAL IFC: `function_call_output` enters with role="tool" -> arms Untrusted taint!
+                        // CRITICAL IFC + Pairwise Task-Drift: `function_call_output` enters with role="tool"
                         if let Some(new_str) = scan_and_optionally_anonymize(
                             state,
                             session_id,
                             "tool",
                             call_id.as_deref(),
+                            last_user_goal.as_deref(),
+                            team_policy,
                             &out_str,
                             do_anonymize,
                             redaction_summaries,
@@ -873,6 +891,8 @@ async fn inspect_and_anonymize_responses_payload(
                             session_id,
                             "assistant",
                             Some(&name),
+                            None,
+                            team_policy,
                             &args,
                             do_anonymize,
                             redaction_summaries,
@@ -898,11 +918,16 @@ async fn inspect_and_anonymize_responses_payload(
                         .and_then(Value::as_str)
                         .map(ToString::to_string)
                     {
+                        if role.eq_ignore_ascii_case("user") && !c_str.trim().is_empty() {
+                            last_user_goal = Some(c_str.clone());
+                        }
                         if let Some(new_str) = scan_and_optionally_anonymize(
                             state,
                             session_id,
                             &role,
                             None,
+                            None,
+                            team_policy,
                             &c_str,
                             do_anonymize,
                             redaction_summaries,
@@ -924,11 +949,16 @@ async fn inspect_and_anonymize_responses_payload(
                                 .and_then(Value::as_str)
                                 .map(ToString::to_string)
                             {
+                                if role.eq_ignore_ascii_case("user") && !txt.trim().is_empty() {
+                                    last_user_goal = Some(txt.clone());
+                                }
                                 if let Some(new_str) = scan_and_optionally_anonymize(
                                     state,
                                     session_id,
                                     &role,
                                     None,
+                                    None,
+                                    team_policy,
                                     &txt,
                                     do_anonymize,
                                     redaction_summaries,
@@ -958,6 +988,8 @@ pub(crate) async fn scan_and_optionally_anonymize(
     session_id: &str,
     role: &str,
     source_name: Option<&str>,
+    user_goal: Option<&str>,
+    team_policy: Option<&TeamPolicyConfig>,
     text: &str,
     do_anonymize: bool,
     redaction_summaries: &mut Vec<RedactionSummary>,
@@ -967,17 +999,26 @@ pub(crate) async fn scan_and_optionally_anonymize(
 ) -> Result<Option<String>, (String, String, String)> {
     let tier0 = state.current_tier0();
     let fail_closed = state.config.semantic.fail_closed_on_error;
-    let (cached, hit, t0_us, _t1_us) = state
-        .span_cache
-        .analyze_cached(&tier0, state.semantic.as_ref(), text, fail_closed)
-        .await
-        .map_err(|e| {
-            (
-                "tier1:fail_closed_error".to_string(),
-                format!("Tier-1 semantic inference failed (fail-closed): {e}"),
-                "deny".to_string(),
-            )
-        })?;
+    let is_tool_role =
+        role.eq_ignore_ascii_case("tool") || role.eq_ignore_ascii_case("tool_result");
+    let (cached, hit, t0_us, _t1_us) = if is_tool_role {
+        state
+            .span_cache
+            .analyze_pairwise_cached(&tier0, state.semantic.as_ref(), user_goal, text, fail_closed)
+            .await
+    } else {
+        state
+            .span_cache
+            .analyze_cached(&tier0, state.semantic.as_ref(), text, fail_closed)
+            .await
+    }
+    .map_err(|e| {
+        (
+            "tier1:fail_closed_error".to_string(),
+            format!("Tier-1 semantic inference failed (fail-closed): {e}"),
+            "deny".to_string(),
+        )
+    })?;
     *tier0_us += t0_us;
     state.telemetry.record_cache_lookup(hit);
 
@@ -1003,10 +1044,15 @@ pub(crate) async fn scan_and_optionally_anonymize(
     } else {
         None
     };
-    let verdict =
-        state
-            .policy
-            .evaluate_ingress(session_id, role, source_name, text, &kinds, sem_ref);
+    let verdict = state.policy.evaluate_ingress_with_team(
+        session_id,
+        role,
+        source_name,
+        text,
+        &kinds,
+        sem_ref,
+        team_policy,
+    );
     if verdict.decision.is_blocking() {
         return Err((
             verdict.decision.rule().unwrap_or("policy").to_string(),

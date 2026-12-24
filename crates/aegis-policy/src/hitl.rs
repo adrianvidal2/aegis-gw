@@ -6,6 +6,14 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HitlFeedbackLabel {
+    FalsePositive,
+    ConfirmedAttack,
+    PolicyException,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HitlPendingItem {
     pub id: String,
@@ -17,6 +25,12 @@ pub struct HitlPendingItem {
     pub reason: String,
     pub created_at: DateTime<Utc>,
     pub timeout_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(default)]
+    pub injection_score: f32,
+    #[serde(default)]
+    pub tool_poisoning_score: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +40,9 @@ pub struct HitlDecisionInput {
     pub operator: String,
     #[serde(default)]
     pub note: Option<String>,
+    /// Optional structured SOC label for opt-in HITL Active Learning (`false_positive` | `confirmed_attack` | `policy_exception`).
+    #[serde(default)]
+    pub feedback_label: Option<HitlFeedbackLabel>,
 }
 
 fn default_operator() -> String {
@@ -84,6 +101,33 @@ impl HitlQueue {
         rule: String,
         reason: String,
     ) -> (String, HitlOutcome) {
+        self.request_approval_with_context(
+            session_id,
+            server_id,
+            tool_name,
+            arguments_preview,
+            rule,
+            reason,
+            None,
+            0.0,
+            0.0,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_approval_with_context(
+        &self,
+        session_id: String,
+        server_id: String,
+        tool_name: String,
+        arguments_preview: String,
+        rule: String,
+        reason: String,
+        team: Option<String>,
+        injection_score: f32,
+        tool_poisoning_score: f32,
+    ) -> (String, HitlOutcome) {
         let id = format!("hitl_{}", &Uuid::new_v4().simple().to_string()[..12]);
         let (tx, rx) = oneshot::channel();
         let item = HitlPendingItem {
@@ -96,6 +140,9 @@ impl HitlQueue {
             reason,
             created_at: Utc::now(),
             timeout_secs: self.default_timeout.as_secs(),
+            team,
+            injection_score,
+            tool_poisoning_score,
         };
         self.pending.insert(id.clone(), PendingEntry { item, tx });
 
@@ -165,6 +212,7 @@ mod tests {
                     approved: true,
                     operator: "adrian".into(),
                     note: Some("verified".into()),
+                    feedback_label: Some(HitlFeedbackLabel::FalsePositive),
                 }
             )
             .is_some()

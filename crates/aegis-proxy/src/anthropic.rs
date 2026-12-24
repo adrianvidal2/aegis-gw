@@ -2,7 +2,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aegis_core::{EntityKind, GatewayMode, MtlsPeerIdentity, Priority, SemanticReport};
+use aegis_core::{
+    EntityKind, GatewayMode, MtlsPeerIdentity, Priority, SemanticReport, TeamPolicyConfig,
+};
 use aegis_telemetry::{
     EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord, resolve_local_tcp_peer,
 };
@@ -19,9 +21,9 @@ use zeroize::Zeroizing;
 
 use crate::GatewayState;
 use crate::completions::{
-    attach_aegis_headers, enforce_team_ingress_policy, json_error, parse_mode_header,
-    policy_blocked_error, reject_ingress_policy, resolve_identity_fast, resolve_session_id,
-    truncate_preview,
+    attach_aegis_headers, enforce_team_ingress_policy, extract_engagement_id, json_error,
+    parse_mode_header, policy_blocked_error, reject_ingress_policy, resolve_identity_fast,
+    resolve_session_id, scope_session_with_engagement, truncate_preview,
 };
 use crate::scheduler::SchedulerError;
 
@@ -103,7 +105,14 @@ pub async fn handle_anthropic_messages(
             Err(resp) => return resp,
         };
 
-    let session_id = resolve_session_id(&headers, &identity, &payload);
+    let engagement_id = match extract_engagement_id(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let session_id = scope_session_with_engagement(
+        resolve_session_id(&headers, &identity, &payload),
+        engagement_id.as_deref(),
+    );
 
     let mut modified_payload = false;
     if let Some(cap) = key_max_tokens_cap
@@ -155,6 +164,8 @@ pub async fn handle_anthropic_messages(
                     &session_id,
                     "system",
                     None,
+                    None,
+                    team_policy.as_ref(),
                     s,
                     do_anonymize,
                     capture_trace,
@@ -184,6 +195,8 @@ pub async fn handle_anthropic_messages(
                             &session_id,
                             "system",
                             None,
+                            None,
+                            team_policy.as_ref(),
                             s,
                             do_anonymize,
                             capture_trace,
@@ -209,6 +222,7 @@ pub async fn handle_anthropic_messages(
         }
     }
 
+    let mut last_user_goal: Option<String> = None;
     if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
         for msg in messages.iter_mut() {
             let role = msg
@@ -220,11 +234,16 @@ pub async fn handle_anthropic_messages(
             if let Some(content_val) = msg.get_mut("content") {
                 match content_val {
                     Value::String(s) => {
+                        if role.eq_ignore_ascii_case("user") && !s.trim().is_empty() {
+                            last_user_goal = Some(s.clone());
+                        }
                         if let Err(err) = process_text_field(
                             &state,
                             &session_id,
                             &role,
                             None,
+                            None,
+                            team_policy.as_ref(),
                             s,
                             do_anonymize,
                             capture_trace,
@@ -254,12 +273,17 @@ pub async fn handle_anthropic_messages(
                                 .to_string();
                             match btype.as_str() {
                                 "text" => {
-                                    if let Some(Value::String(s)) = blk.get_mut("text")
-                                        && let Err(err) = process_text_field(
+                                    if let Some(Value::String(s)) = blk.get_mut("text") {
+                                        if role.eq_ignore_ascii_case("user") && !s.trim().is_empty() {
+                                            last_user_goal = Some(s.clone());
+                                        }
+                                        if let Err(err) = process_text_field(
                                             &state,
                                             &session_id,
                                             &role,
                                             None,
+                                            None,
+                                            team_policy.as_ref(),
                                             s,
                                             do_anonymize,
                                             capture_trace,
@@ -273,11 +297,12 @@ pub async fn handle_anthropic_messages(
                                             &mut modified_payload,
                                         )
                                         .await
-                                    {
-                                        return json_error(
-                                            StatusCode::SERVICE_UNAVAILABLE,
-                                            format!("anonymizer fail-closed error: {err}"),
-                                        );
+                                        {
+                                            return json_error(
+                                                StatusCode::SERVICE_UNAVAILABLE,
+                                                format!("anonymizer fail-closed error: {err}"),
+                                            );
+                                        }
                                     }
                                 }
                                 "tool_result" => {
@@ -293,6 +318,8 @@ pub async fn handle_anthropic_messages(
                                                     &session_id,
                                                     "tool_result",
                                                     tool_use_id.as_deref(),
+                                                    last_user_goal.as_deref(),
+                                                    team_policy.as_ref(),
                                                     s,
                                                     do_anonymize,
                                                     capture_trace,
@@ -326,6 +353,8 @@ pub async fn handle_anthropic_messages(
                                                             &session_id,
                                                             "tool_result",
                                                             tool_use_id.as_deref(),
+                                                            last_user_goal.as_deref(),
+                                                            team_policy.as_ref(),
                                                             s,
                                                             do_anonymize,
                                                             capture_trace,
@@ -391,6 +420,7 @@ pub async fn handle_anthropic_messages(
             tier0_us,
             vault_us,
             redaction_summaries.len() as u32,
+            engagement_id.clone(),
             block,
             blocked_trace,
         );
@@ -471,6 +501,9 @@ pub async fn handle_anthropic_messages(
         vault_us,
         redacted_count,
     );
+    state
+        .telemetry
+        .set_request_engagement(req_id, engagement_id.clone());
 
     if capture_trace {
         state.telemetry.record_trace_prompt(TraceDiffRecord {
@@ -848,6 +881,8 @@ async fn process_text_field(
     session_id: &str,
     role: &str,
     source_name: Option<&str>,
+    user_goal: Option<&str>,
+    team_policy: Option<&TeamPolicyConfig>,
     s: &mut String,
     do_anonymize: bool,
     capture_trace: bool,
@@ -863,15 +898,30 @@ async fn process_text_field(
     if capture_trace {
         orig_parts.push(format!("[{role}] {s}"));
     }
-    let (analysis, cache_hit, t0_u, t1_u) = state
-        .span_cache
-        .analyze_cached(
-            &state.current_tier0(),
-            state.semantic.as_ref(),
-            s,
-            state.config.semantic.fail_closed_on_error,
-        )
-        .await?;
+    let is_tool_role =
+        role.eq_ignore_ascii_case("tool") || role.eq_ignore_ascii_case("tool_result");
+    let (analysis, cache_hit, t0_u, t1_u) = if is_tool_role {
+        state
+            .span_cache
+            .analyze_pairwise_cached(
+                &state.current_tier0(),
+                state.semantic.as_ref(),
+                user_goal,
+                s,
+                state.config.semantic.fail_closed_on_error,
+            )
+            .await?
+    } else {
+        state
+            .span_cache
+            .analyze_cached(
+                &state.current_tier0(),
+                state.semantic.as_ref(),
+                s,
+                state.config.semantic.fail_closed_on_error,
+            )
+            .await?
+    };
     *tier0_us += t0_u + t1_u;
     state.telemetry.record_cache_lookup(cache_hit);
 
@@ -882,7 +932,7 @@ async fn process_text_field(
         tool_poisoning_score: analysis.tool_poisoning_score,
         inference_us: t1_u,
     };
-    let verdict = state.policy.evaluate_ingress(
+    let verdict = state.policy.evaluate_ingress_with_team(
         session_id,
         role,
         source_name,
@@ -896,6 +946,7 @@ async fn process_text_field(
         } else {
             None
         },
+        team_policy,
     );
     if verdict.decision.is_blocking() && policy_block.is_none() {
         *policy_block = Some((

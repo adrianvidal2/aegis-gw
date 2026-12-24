@@ -13,7 +13,10 @@ use bytes::Bytes;
 use serde_json::{Value, json};
 
 use crate::GatewayState;
-use crate::completions::{attach_aegis_headers, json_error, resolve_identity_fast};
+use crate::completions::{
+    attach_aegis_headers, extract_engagement_id, json_error, resolve_identity_fast,
+    scope_session_with_engagement,
+};
 
 /// Hardened Streamable HTTP / JSON-RPC 2.0 MCP Firewall endpoint (`POST /mcp/{server_id}`).
 ///
@@ -80,7 +83,11 @@ pub async fn handle_mcp_http(
         }
     };
 
-    let session_id = headers
+    let engagement_id = match extract_engagement_id(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let raw_session_id = headers
         .get("mcp-session-id")
         .or_else(|| headers.get("x-gw-session"))
         .or_else(|| headers.get("x-aegis-session"))
@@ -90,6 +97,7 @@ pub async fn handle_mcp_http(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("mcp:{}:{}:{}", server_id, identity.user, identity.source_ip));
+    let session_id = scope_session_with_engagement(raw_session_id, engagement_id.as_deref());
 
     let method = rpc_payload
         .get("method")
@@ -118,6 +126,9 @@ pub async fn handle_mcp_http(
         0,
         0,
     );
+    state
+        .telemetry
+        .set_request_engagement(req_id, engagement_id);
 
     if needs_async_peer_lookup {
         let tel = Arc::clone(&state.telemetry);

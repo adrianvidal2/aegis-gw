@@ -452,6 +452,7 @@ mod tests {
             redacted_entities: 2,
             policy_decision: Some("allow".to_string()),
             policy_rule: None,
+            engagement_id: None,
             error: None,
         }
     }

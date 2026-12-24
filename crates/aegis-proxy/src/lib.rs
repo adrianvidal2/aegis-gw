@@ -29,10 +29,13 @@ use aegis_core::{
     SemanticDetector,
 };
 use aegis_mcp::McpFirewall;
-use aegis_policy::{HitlDecisionInput, HitlQueue, PolicyEngine, scan_invisible_unicode};
+use aegis_policy::{
+    HitlDecisionInput, HitlQueue, LearningFeedbackRecord, LearningStore, PolicyEngine,
+    scan_invisible_unicode,
+};
 use aegis_telemetry::{
     AlertEvent, EventLevel, TelemetryStore, discover_audit_chain_files,
-    generate_compliance_report, render_compliance_markdown, verify_audit_chain_files,
+    generate_compliance_report_filtered, render_compliance_markdown, verify_audit_chain_files,
     verify_audit_file,
 };
 use aegis_tier0::Tier0Engine;
@@ -89,6 +92,7 @@ pub struct GatewayState {
     pub secrets: Arc<SecretBroker>,
     pub policy: Arc<PolicyEngine>,
     pub hitl: Arc<HitlQueue>,
+    pub learning: Arc<LearningStore>,
     pub mcp: Arc<McpFirewall>,
     pub span_cache: Arc<SpanCache>,
     pub rpm_limiter: Arc<RpmLimiter>,
@@ -142,6 +146,7 @@ impl GatewayState {
         let secrets = Arc::new(SecretBroker::from_config(&config.vault));
         let policy = Arc::new(PolicyEngine::new(config.policy.clone()));
         let hitl = Arc::new(HitlQueue::new(config.policy.hitl_timeout_secs));
+        let learning = Arc::new(LearningStore::new(config.learning.clone()));
         let mcp = Arc::new(
             McpFirewall::with_semantic(
                 config.mcp.clone(),
@@ -199,6 +204,7 @@ impl GatewayState {
             secrets,
             policy,
             hitl,
+            learning,
             mcp,
             span_cache,
             rpm_limiter,
@@ -337,6 +343,10 @@ pub fn build_admin_router(state: Arc<GatewayState>) -> Router {
         .route("/_admin/sessions/{id}/taint", get(handle_get_session_taint))
         .route("/_admin/hitl/pending", get(handle_hitl_pending))
         .route("/_admin/hitl/{id}/decide", post(handle_hitl_decide))
+        .route(
+            "/_admin/learning/recommendations",
+            get(handle_learning_recommendations),
+        )
         .route("/_admin/mcp/pins", get(handle_mcp_pins))
         .route(
             "/_admin/mcp/pins/{server_id}/{tool_name}",
@@ -526,6 +536,12 @@ async fn admin_auth_middleware(
             None
         }
     } else if method == Method::POST && path.starts_with("/_admin/hitl/") && path.ends_with("/decide") {
+        if !identity.role.can_decide_hitl() {
+            Some("admin|soc_analyst")
+        } else {
+            None
+        }
+    } else if method == Method::GET && path == "/_admin/learning/recommendations" {
         if !identity.role.can_decide_hitl() {
             Some("admin|soc_analyst")
         } else {
@@ -952,7 +968,10 @@ async fn handle_security_overview(State(state): State<Arc<GatewayState>>) -> imp
             "trifecta_action": format!("{:?}", pol.trifecta_action),
             "hitl_timeout_secs": pol.hitl_timeout_secs,
             "tier1_active": state.semantic.is_active(),
+            "tier1_supports_pairwise": state.semantic.supports_pairwise(),
             "tier1_model_version": tier1_model_label(&state),
+            "learning_enabled": state.learning.is_enabled(),
+            "learning_feedback_records": state.learning.record_count(),
             "injection_block_threshold": pol.injection_block_threshold,
             "tool_poisoning_block_threshold": pol.tool_poisoning_block_threshold,
             "pending_hitl_count": state.hitl.pending_count(),
@@ -1017,8 +1036,45 @@ async fn handle_hitl_decide(
         input.operator.clone()
     };
     let note_detail = input.note.clone();
+    let feedback_label = input.feedback_label;
     match state.hitl.decide(&id, input) {
         Some(item) => {
+            // Optional opt-in HITL Active Learning capture (stores ONLY pre-anonymized preview, 0 raw PII)
+            let mut feedback_recorded = false;
+            if let Some(label) = feedback_label
+                && state.learning.is_enabled()
+            {
+                let tier0 = state.current_tier0();
+                let preview_spans = tier0.scan(&item.arguments_preview);
+                let anonymized_preview = if preview_spans.is_empty() {
+                    item.arguments_preview.clone()
+                } else {
+                    state
+                        .vault
+                        .anonymize_text("learning-sanitize", &item.arguments_preview, &preview_spans)
+                        .map(|(anon, _)| anon)
+                        .unwrap_or_else(|_| "[REDACTED_PREVIEW]".to_string())
+                };
+                let rec = LearningFeedbackRecord {
+                    timestamp: chrono::Utc::now(),
+                    hitl_id: item.id.clone(),
+                    team: item.team.clone(),
+                    rule: item.rule.clone(),
+                    server_id: item.server_id.clone(),
+                    tool_name: item.tool_name.clone(),
+                    anonymized_preview,
+                    injection_score: item.injection_score,
+                    tool_poisoning_score: item.tool_poisoning_score,
+                    label,
+                    approved,
+                    decided_by: operator.clone(),
+                    note: note_detail.clone(),
+                };
+                if let Ok(saved) = state.learning.record_feedback(rec) {
+                    feedback_recorded = saved;
+                }
+            }
+
             state.telemetry.push_event(
                 EventLevel::Policy,
                 None,
@@ -1050,7 +1106,8 @@ async fn handle_hitl_decide(
                     "status": if approved { "approved" } else { "denied" },
                     "id": item.id,
                     "tool_name": item.tool_name,
-                    "decided_by": operator
+                    "decided_by": operator,
+                    "feedback_recorded": feedback_recorded
                 })),
             )
                 .into_response()
@@ -1211,10 +1268,21 @@ async fn handle_audit_verify(State(state): State<Arc<GatewayState>>) -> Response
     }
 }
 
+async fn handle_learning_recommendations(State(state): State<Arc<GatewayState>>) -> impl IntoResponse {
+    let pol = state.policy.config();
+    let report = state.learning.compute_recommendations(
+        pol.injection_block_threshold,
+        pol.tool_poisoning_block_threshold,
+    );
+    (StatusCode::OK, axum::Json(report))
+}
+
 #[derive(Deserialize)]
 struct ComplianceQuery {
     #[serde(default = "default_compliance_format")]
     format: String,
+    #[serde(default)]
+    engagement: Option<String>,
 }
 
 fn default_compliance_format() -> String {
@@ -1231,7 +1299,10 @@ async fn handle_compliance_report(
         .audit_jsonl_path
         .as_deref()
         .unwrap_or("aegis-audit.jsonl");
-    match generate_compliance_report(std::path::Path::new(audit_path)) {
+    match generate_compliance_report_filtered(
+        std::path::Path::new(audit_path),
+        q.engagement.as_deref(),
+    ) {
         Ok(rep) => {
             if q.format.eq_ignore_ascii_case("markdown") || q.format.eq_ignore_ascii_case("md") {
                 let md = render_compliance_markdown(&rep);

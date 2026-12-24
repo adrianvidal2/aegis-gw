@@ -449,6 +449,7 @@ async fn spawn_stress_gateway(
                 trifecta_action: None,
                 daily_token_budget: Some(5_000),
                 dlp: None,
+                security_audit_mode: false,
             },
         );
         cfg.policy.teams.insert(
@@ -461,6 +462,7 @@ async fn spawn_stress_gateway(
                 trifecta_action: None,
                 daily_token_budget: None, // Infinite budget with FinOps tracking
                 dlp: None,
+                security_audit_mode: false,
             },
         );
     }

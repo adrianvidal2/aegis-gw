@@ -44,8 +44,25 @@ pub struct SemanticReport {
 pub trait SemanticDetector: Send + Sync {
     async fn analyze(&self, text: &str, existing_spans: &[Span]) -> Result<SemanticReport>;
 
+    /// Pairwise Task-Drift analysis (`[CLS] USER_GOAL: ... [SEP] UNTRUSTED_DATA: ... [SEP]`).
+    /// Used when inspecting untrusted tool outputs, RAG chunks, or MCP results in the context of
+    /// the human's actual goal. Default implementation falls back cleanly to single-text `analyze`.
+    async fn analyze_pairwise(
+        &self,
+        _user_goal: &str,
+        untrusted_data: &str,
+        existing_spans: &[Span],
+    ) -> Result<SemanticReport> {
+        self.analyze(untrusted_data, existing_spans).await
+    }
+
     /// Returns true if a real semantic model is loaded and active (false for no-op).
     fn is_active(&self) -> bool {
+        false
+    }
+
+    /// Returns true if the loaded Tier-1 model supports native pairwise `(user_goal, untrusted_data)`.
+    fn supports_pairwise(&self) -> bool {
         false
     }
 

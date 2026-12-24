@@ -209,3 +209,21 @@ role = "soc_analyst"
 key_env = "AEGIS_AUDITOR_KEY"
 user = "dpo-auditor"
 role = "auditor"
+
+# Perfil opcional para consultoras de ciberseguridad / equipos de pentesting & auditoría (Bloque 6.4a):
+# - Mantiene 100% obligatoria la anonimización de PII/secretos del cliente, el aislamiento por
+#   cabecera `X-Engagement-Id`, el bloqueo de XPIA en salidas de tools y la Lethal Trifecta IFC.
+# - Cambia las alertas Tier-1 sobre prompts directos humanos a AuditOnly para redactar informes de CVEs/PoCs.
+# [policy.teams.pentest]
+# force_mode = "anonymize"
+# security_audit_mode = true
+# trifecta_action = "require_hitl"
+# daily_token_budget = 0
+
+# HITL Active Learning y Calibrador Seguro acotado [0.65, 0.90] (desactivado por defecto)
+[learning]
+enabled = false
+feedback_jsonl_path = "/var/log/aegis-gw/aegis-learning-feedback.jsonl"
+min_samples_for_recommendation = 5
+min_safe_threshold = 0.65
+max_safe_threshold = 0.90

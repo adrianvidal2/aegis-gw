@@ -25,8 +25,9 @@ use zeroize::Zeroizing;
 use crate::GatewayState;
 use crate::azure::is_safe_azure_segment;
 use crate::completions::{
-    attach_aegis_headers, enforce_team_ingress_policy, json_error, parse_mode_header,
-    policy_blocked_error, resolve_identity_fast, resolve_session_id, truncate_preview,
+    attach_aegis_headers, enforce_team_ingress_policy, extract_engagement_id, json_error,
+    parse_mode_header, policy_blocked_error, resolve_identity_fast, resolve_session_id,
+    scope_session_with_engagement, truncate_preview,
 };
 use crate::dlp_guard::{inspect_inline_attachments, is_session_tainted, session_known_values};
 use crate::output_guard::apply_output_guard;
@@ -136,7 +137,14 @@ pub async fn handle_gemini_generate(
             Err(resp) => return resp,
         };
 
-    let session_id = resolve_session_id(&headers, &identity, &payload);
+    let engagement_id = match extract_engagement_id(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let session_id = scope_session_with_engagement(
+        resolve_session_id(&headers, &identity, &payload),
+        engagement_id.as_deref(),
+    );
     if let Some(ref ha) = state.ha_sync {
         ha.pull_vault_if_missing(&state.vault, &session_id).await;
     }
@@ -271,6 +279,7 @@ pub async fn handle_gemini_generate(
         &session_id,
         &mut payload,
         do_anonymize,
+        team_policy.as_ref(),
         &mut redaction_summaries,
         &mut detected_kinds,
         &mut tier0_us,
@@ -406,6 +415,9 @@ pub async fn handle_gemini_generate(
         vault_us,
         redacted_count,
     );
+    state
+        .telemetry
+        .set_request_engagement(req_id, engagement_id.clone());
 
     if needs_async_peer_lookup {
         let tel = Arc::clone(&state.telemetry);
@@ -768,6 +780,7 @@ async fn inspect_and_anonymize_gemini_payload(
     session_id: &str,
     payload: &mut Value,
     do_anonymize: bool,
+    team_policy: Option<&TeamPolicyConfig>,
     redaction_summaries: &mut Vec<RedactionSummary>,
     detected_kinds: &mut Vec<EntityKind>,
     tier0_us: &mut u64,
@@ -793,6 +806,8 @@ async fn inspect_and_anonymize_gemini_payload(
                         session_id,
                         "system",
                         None,
+                        None,
+                        team_policy,
                         &txt,
                         do_anonymize,
                         redaction_summaries,
@@ -810,7 +825,8 @@ async fn inspect_and_anonymize_gemini_payload(
         }
     }
 
-    // 2. `contents[].parts[]` (`text` + `functionResponse.response` as Untrusted tool!)
+    // 2. `contents[].parts[]` (`text` + `functionResponse.response` as Untrusted tool with Pairwise Task-Drift!)
+    let mut last_user_goal: Option<String> = None;
     if let Some(contents) = payload.get_mut("contents").and_then(Value::as_array_mut) {
         for content in contents.iter_mut() {
             let role = content
@@ -825,11 +841,16 @@ async fn inspect_and_anonymize_gemini_payload(
                         .and_then(Value::as_str)
                         .map(ToString::to_string)
                     {
+                        if role.eq_ignore_ascii_case("user") && !txt.trim().is_empty() {
+                            last_user_goal = Some(txt.clone());
+                        }
                         if let Some(new_str) = scan_and_optionally_anonymize(
                             state,
                             session_id,
                             &role,
                             None,
+                            None,
+                            team_policy,
                             &txt,
                             do_anonymize,
                             redaction_summaries,
@@ -844,7 +865,7 @@ async fn inspect_and_anonymize_gemini_payload(
                         }
                     }
 
-                    // CRITICAL IFC: `functionResponse` (camelCase or snake_case) enters as role="tool" -> arms Untrusted!
+                    // CRITICAL IFC + Pairwise: `functionResponse` enters as role="tool" -> arms Untrusted!
                     for fr_key in ["functionResponse", "function_response"] {
                         if let Some(fr) = part.get_mut(fr_key) {
                             let fn_name = fr
@@ -857,6 +878,8 @@ async fn inspect_and_anonymize_gemini_payload(
                                     session_id,
                                     "tool",
                                     fn_name.as_deref(),
+                                    last_user_goal.as_deref(),
+                                    team_policy,
                                     resp_val,
                                     do_anonymize,
                                     redaction_summaries,
@@ -886,6 +909,8 @@ fn walk_and_anonymize_json_value<'a>(
     session_id: &'a str,
     role: &'a str,
     source_name: Option<&'a str>,
+    user_goal: Option<&'a str>,
+    team_policy: Option<&'a TeamPolicyConfig>,
     val: &'a mut Value,
     do_anonymize: bool,
     redaction_summaries: &'a mut Vec<RedactionSummary>,
@@ -908,6 +933,8 @@ fn walk_and_anonymize_json_value<'a>(
                     session_id,
                     role,
                     source_name,
+                    user_goal,
+                    team_policy,
                     &copy,
                     do_anonymize,
                     redaction_summaries,
@@ -930,6 +957,8 @@ fn walk_and_anonymize_json_value<'a>(
                         session_id,
                         role,
                         source_name,
+                        user_goal,
+                        team_policy,
                         item,
                         do_anonymize,
                         redaction_summaries,
@@ -953,6 +982,8 @@ fn walk_and_anonymize_json_value<'a>(
                         session_id,
                         role,
                         source_name,
+                        user_goal,
+                        team_policy,
                         v,
                         do_anonymize,
                         redaction_summaries,

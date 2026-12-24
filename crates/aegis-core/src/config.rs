@@ -59,6 +59,56 @@ pub struct AegisConfig {
     pub ha: HaConfig,
     #[serde(default)]
     pub dlp: DlpConfig,
+    #[serde(default)]
+    pub learning: LearningConfig,
+}
+
+/// Safe HITL Active Learning & Bounded Threshold Advisor configuration (strictly opt-in).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LearningConfig {
+    /// Disabled by default for strict zero-retention privacy.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Separate JSONL log storing ONLY pre-anonymized HITL feedback records (0 raw PII).
+    #[serde(default = "default_learning_feedback_path")]
+    pub feedback_jsonl_path: Option<String>,
+    /// Minimum labeled samples per team before recommending a threshold shift.
+    #[serde(default = "default_learning_min_samples")]
+    pub min_samples_for_recommendation: usize,
+    /// Hard floor for recommended Tier-1 thresholds (never relaxes below 0.65).
+    #[serde(default = "default_learning_min_threshold")]
+    pub min_safe_threshold: f32,
+    /// Hard ceiling for recommended Tier-1 thresholds (never weakens above 0.90).
+    #[serde(default = "default_learning_max_threshold")]
+    pub max_safe_threshold: f32,
+}
+
+fn default_learning_feedback_path() -> Option<String> {
+    Some("aegis-learning-feedback.jsonl".to_string())
+}
+
+fn default_learning_min_samples() -> usize {
+    5
+}
+
+fn default_learning_min_threshold() -> f32 {
+    0.65
+}
+
+fn default_learning_max_threshold() -> f32 {
+    0.90
+}
+
+impl Default for LearningConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            feedback_jsonl_path: default_learning_feedback_path(),
+            min_samples_for_recommendation: default_learning_min_samples(),
+            min_safe_threshold: default_learning_min_threshold(),
+            max_safe_threshold: default_learning_max_threshold(),
+        }
+    }
 }
 
 /// Tier-1 local neural semantic detector configuration (ONNX INT8 via `ort`, 0 MiB VRAM by default).
@@ -501,6 +551,12 @@ pub struct TeamPolicyConfig {
     /// Optional per-team document DLP overrides.
     #[serde(default)]
     pub dlp: Option<TeamDlpOverride>,
+    /// Cybersecurity audit / pentest firm profile: direct human prompts (`role = "user"`) that trigger
+    /// Tier-1 injection heuristics (e.g. pasting CVEs/payloads for a client report) are audited instead
+    /// of blocked, while PII/secret anonymization, tool-output XPIA, MCP pinning, and IFC Lethal Trifecta
+    /// remain 100% strictly enforced.
+    #[serde(default)]
+    pub security_audit_mode: bool,
 }
 
 impl TeamPolicyConfig {
@@ -1312,6 +1368,7 @@ impl Default for AegisConfig {
             alerts: AlertsConfig::default(),
             ha: HaConfig::default(),
             dlp: DlpConfig::default(),
+            learning: LearningConfig::default(),
         }
     }
 }
@@ -1470,6 +1527,14 @@ impl AegisConfig {
                     "ha.enabled = true requires ha.master_key or ha.master_key_env for client-side XChaCha20-Poly1305 encryption"
                 );
             }
+        }
+        if !(0.65..=0.90).contains(&self.learning.min_safe_threshold)
+            || !(0.65..=0.90).contains(&self.learning.max_safe_threshold)
+            || self.learning.min_safe_threshold >= self.learning.max_safe_threshold
+        {
+            bail!(
+                "learning safe threshold band must satisfy 0.65 <= min_safe_threshold < max_safe_threshold <= 0.90"
+            );
         }
         Ok(())
     }

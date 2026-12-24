@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 aegis-core = { workspace = true }
+anyhow = { workspace = true }
 chrono = { workspace = true }
 dashmap = { workspace = true }
 serde = { workspace = true }

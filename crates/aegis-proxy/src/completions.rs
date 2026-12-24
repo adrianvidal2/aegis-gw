@@ -122,7 +122,14 @@ pub(crate) async fn handle_chat_completions_with_override(
             Err(resp) => return resp,
         };
 
-    let session_id = resolve_session_id(&headers, &identity, &payload);
+    let engagement_id = match extract_engagement_id(&headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let session_id = scope_session_with_engagement(
+        resolve_session_id(&headers, &identity, &payload),
+        engagement_id.as_deref(),
+    );
 
     // Inspect inline document attachments (`input_file` / base64 docs) via aegis-dlp
     if let Err((rule, reason)) =
@@ -171,6 +178,7 @@ pub(crate) async fn handle_chat_completions_with_override(
             &session_id,
             &mut payload,
             capture_trace,
+            team_policy.as_ref(),
         )
         .await
         {
@@ -216,6 +224,7 @@ pub(crate) async fn handle_chat_completions_with_override(
                         tier0_us,
                         vault_us,
                         redaction_summaries.len() as u32,
+                        engagement_id.clone(),
                         block,
                         blocked_trace,
                     );
@@ -230,7 +239,9 @@ pub(crate) async fn handle_chat_completions_with_override(
             }
         }
     } else {
-        match evaluate_passthrough_ingress(&state, &session_id, &payload).await {
+        match evaluate_passthrough_ingress(&state, &session_id, &payload, team_policy.as_ref())
+            .await
+        {
             Ok(Some(block)) => {
                 let blocked_trace = if capture_trace {
                     let preview = extract_messages_preview(&payload);
@@ -260,6 +271,7 @@ pub(crate) async fn handle_chat_completions_with_override(
                     0,
                     0,
                     0,
+                    engagement_id.clone(),
                     block,
                     blocked_trace,
                 );
@@ -388,6 +400,9 @@ pub(crate) async fn handle_chat_completions_with_override(
         vault_us,
         redacted_count,
     );
+    state
+        .telemetry
+        .set_request_engagement(req_id, engagement_id.clone());
 
     if capture_trace {
         state.telemetry.record_trace_prompt(TraceDiffRecord {
@@ -889,6 +904,7 @@ async fn anonymize_messages_payload(
     session_id: &str,
     payload: &mut Value,
     capture_preview: bool,
+    team_policy: Option<&TeamPolicyConfig>,
 ) -> anyhow::Result<AnonymizeOutcome> {
     let mut tier0_us: u64 = 0;
     let mut vault_us: u64 = 0;
@@ -898,6 +914,7 @@ async fn anonymize_messages_payload(
     let mut anon_parts = Vec::new();
     let mut policy_block: Option<(String, String, String)> = None;
     let fail_closed = state.config.semantic.fail_closed_on_error;
+    let mut last_user_goal: Option<String> = None;
 
     if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
         for msg in messages.iter_mut() {
@@ -910,22 +927,40 @@ async fn anonymize_messages_payload(
                 .get("name")
                 .and_then(Value::as_str)
                 .map(ToString::to_string);
+            let is_tool_role =
+                role.eq_ignore_ascii_case("tool") || role.eq_ignore_ascii_case("tool_result");
 
             if let Some(content_val) = msg.get_mut("content") {
                 match content_val {
                     Value::String(s) => {
+                        if role.eq_ignore_ascii_case("user") && !s.trim().is_empty() {
+                            last_user_goal = Some(s.clone());
+                        }
                         if capture_preview {
                             orig_parts.push(format!("[{role}] {s}"));
                         }
-                        let (analysis, cache_hit, t0_u, t1_u) = state
-                            .span_cache
-                            .analyze_cached(
-                                &state.current_tier0(),
-                                state.semantic.as_ref(),
-                                s,
-                                fail_closed,
-                            )
-                            .await?;
+                        let (analysis, cache_hit, t0_u, t1_u) = if is_tool_role {
+                            state
+                                .span_cache
+                                .analyze_pairwise_cached(
+                                    &state.current_tier0(),
+                                    state.semantic.as_ref(),
+                                    last_user_goal.as_deref(),
+                                    s,
+                                    fail_closed,
+                                )
+                                .await?
+                        } else {
+                            state
+                                .span_cache
+                                .analyze_cached(
+                                    &state.current_tier0(),
+                                    state.semantic.as_ref(),
+                                    s,
+                                    fail_closed,
+                                )
+                                .await?
+                        };
                         tier0_us += t0_u + t1_u;
                         state.telemetry.record_cache_lookup(cache_hit);
 
@@ -937,7 +972,7 @@ async fn anonymize_messages_payload(
                             tool_poisoning_score: analysis.tool_poisoning_score,
                             inference_us: t1_u,
                         };
-                        let verdict = state.policy.evaluate_ingress(
+                        let verdict = state.policy.evaluate_ingress_with_team(
                             session_id,
                             &role,
                             tool_name.as_deref(),
@@ -951,7 +986,19 @@ async fn anonymize_messages_payload(
                             } else {
                                 None
                             },
+                            team_policy,
                         );
+                        if matches!(verdict.decision, PolicyDecision::AuditOnly { .. }) {
+                            state.telemetry.push_event(
+                                EventLevel::Policy,
+                                None,
+                                format!(
+                                    "AUDIT_ONLY [{}]: {}",
+                                    verdict.decision.rule().unwrap_or("audit"),
+                                    verdict.decision.reason().unwrap_or("audited")
+                                ),
+                            );
+                        }
                         if verdict.decision.is_blocking() && policy_block.is_none() {
                             policy_block = Some((
                                 verdict.decision.label().to_string(),
@@ -985,18 +1032,34 @@ async fn anonymize_messages_payload(
                             if part.get("type").and_then(Value::as_str) == Some("text")
                                 && let Some(Value::String(s)) = part.get_mut("text")
                             {
+                                if role.eq_ignore_ascii_case("user") && !s.trim().is_empty() {
+                                    last_user_goal = Some(s.clone());
+                                }
                                 if capture_preview {
                                     orig_parts.push(format!("[{role}] {s}"));
                                 }
-                                let (analysis, cache_hit, t0_u, t1_u) = state
-                                    .span_cache
-                                    .analyze_cached(
-                                        &state.current_tier0(),
-                                        state.semantic.as_ref(),
-                                        s,
-                                        fail_closed,
-                                    )
-                                    .await?;
+                                let (analysis, cache_hit, t0_u, t1_u) = if is_tool_role {
+                                    state
+                                        .span_cache
+                                        .analyze_pairwise_cached(
+                                            &state.current_tier0(),
+                                            state.semantic.as_ref(),
+                                            last_user_goal.as_deref(),
+                                            s,
+                                            fail_closed,
+                                        )
+                                        .await?
+                                } else {
+                                    state
+                                        .span_cache
+                                        .analyze_cached(
+                                            &state.current_tier0(),
+                                            state.semantic.as_ref(),
+                                            s,
+                                            fail_closed,
+                                        )
+                                        .await?
+                                };
                                 tier0_us += t0_u + t1_u;
                                 state.telemetry.record_cache_lookup(cache_hit);
 
@@ -1008,7 +1071,7 @@ async fn anonymize_messages_payload(
                                     tool_poisoning_score: analysis.tool_poisoning_score,
                                     inference_us: t1_u,
                                 };
-                                let verdict = state.policy.evaluate_ingress(
+                                let verdict = state.policy.evaluate_ingress_with_team(
                                     session_id,
                                     &role,
                                     tool_name.as_deref(),
@@ -1022,7 +1085,19 @@ async fn anonymize_messages_payload(
                                     } else {
                                         None
                                     },
+                                    team_policy,
                                 );
+                                if matches!(verdict.decision, PolicyDecision::AuditOnly { .. }) {
+                                    state.telemetry.push_event(
+                                        EventLevel::Policy,
+                                        None,
+                                        format!(
+                                            "AUDIT_ONLY [{}]: {}",
+                                            verdict.decision.rule().unwrap_or("audit"),
+                                            verdict.decision.reason().unwrap_or("audited")
+                                        ),
+                                    );
+                                }
                                 if verdict.decision.is_blocking() && policy_block.is_none() {
                                     policy_block = Some((
                                         verdict.decision.label().to_string(),
@@ -1117,19 +1192,39 @@ async fn evaluate_passthrough_ingress(
     state: &GatewayState,
     session_id: &str,
     payload: &Value,
+    team_policy: Option<&TeamPolicyConfig>,
 ) -> anyhow::Result<Option<(String, String, String)>> {
     let Some(messages) = payload.get("messages").and_then(Value::as_array) else {
         return Ok(None);
     };
     let fail_closed = state.config.semantic.fail_closed_on_error;
+    let mut last_user_goal: Option<&str> = None;
     for msg in messages {
         let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
         let tool_name = msg.get("name").and_then(Value::as_str);
+        let is_tool_role =
+            role.eq_ignore_ascii_case("tool") || role.eq_ignore_ascii_case("tool_result");
         if let Some(s) = msg.get("content").and_then(Value::as_str) {
-            let (analysis, cache_hit, _, t1_u) = state
-                .span_cache
-                .analyze_cached(&state.current_tier0(), state.semantic.as_ref(), s, fail_closed)
-                .await?;
+            if role.eq_ignore_ascii_case("user") && !s.trim().is_empty() {
+                last_user_goal = Some(s);
+            }
+            let (analysis, cache_hit, _, t1_u) = if is_tool_role {
+                state
+                    .span_cache
+                    .analyze_pairwise_cached(
+                        &state.current_tier0(),
+                        state.semantic.as_ref(),
+                        last_user_goal,
+                        s,
+                        fail_closed,
+                    )
+                    .await?
+            } else {
+                state
+                    .span_cache
+                    .analyze_cached(&state.current_tier0(), state.semantic.as_ref(), s, fail_closed)
+                    .await?
+            };
             state.telemetry.record_cache_lookup(cache_hit);
             let kinds: Vec<EntityKind> = analysis.spans.iter().map(|sp| sp.kind).collect();
             let sem_rep = SemanticReport {
@@ -1138,7 +1233,7 @@ async fn evaluate_passthrough_ingress(
                 tool_poisoning_score: analysis.tool_poisoning_score,
                 inference_us: t1_u,
             };
-            let v = state.policy.evaluate_ingress(
+            let v = state.policy.evaluate_ingress_with_team(
                 session_id,
                 role,
                 tool_name,
@@ -1152,6 +1247,7 @@ async fn evaluate_passthrough_ingress(
                 } else {
                     None
                 },
+                team_policy,
             );
             if v.decision.is_blocking() {
                 return Ok(Some((
@@ -1165,10 +1261,31 @@ async fn evaluate_passthrough_ingress(
                 if part.get("type").and_then(Value::as_str) == Some("text")
                     && let Some(s) = part.get("text").and_then(Value::as_str)
                 {
-                    let (analysis, cache_hit, _, t1_u) = state
-                        .span_cache
-                        .analyze_cached(&state.current_tier0(), state.semantic.as_ref(), s, fail_closed)
-                        .await?;
+                    if role.eq_ignore_ascii_case("user") && !s.trim().is_empty() {
+                        last_user_goal = Some(s);
+                    }
+                    let (analysis, cache_hit, _, t1_u) = if is_tool_role {
+                        state
+                            .span_cache
+                            .analyze_pairwise_cached(
+                                &state.current_tier0(),
+                                state.semantic.as_ref(),
+                                last_user_goal,
+                                s,
+                                fail_closed,
+                            )
+                            .await?
+                    } else {
+                        state
+                            .span_cache
+                            .analyze_cached(
+                                &state.current_tier0(),
+                                state.semantic.as_ref(),
+                                s,
+                                fail_closed,
+                            )
+                            .await?
+                    };
                     state.telemetry.record_cache_lookup(cache_hit);
                     let kinds: Vec<EntityKind> = analysis.spans.iter().map(|sp| sp.kind).collect();
                     let sem_rep = SemanticReport {
@@ -1177,7 +1294,7 @@ async fn evaluate_passthrough_ingress(
                         tool_poisoning_score: analysis.tool_poisoning_score,
                         inference_us: t1_u,
                     };
-                    let v = state.policy.evaluate_ingress(
+                    let v = state.policy.evaluate_ingress_with_team(
                         session_id,
                         role,
                         tool_name,
@@ -1191,6 +1308,7 @@ async fn evaluate_passthrough_ingress(
                         } else {
                             None
                         },
+                        team_policy,
                     );
                     if v.decision.is_blocking() {
                         return Ok(Some((
@@ -1218,6 +1336,7 @@ pub(crate) fn reject_ingress_policy(
     tier0_us: u64,
     vault_us: u64,
     redacted_count: u32,
+    engagement_id: Option<String>,
     (decision_label, rule, reason): (String, String, String),
     trace: Option<TraceDiffRecord>,
 ) -> Response {
@@ -1238,6 +1357,7 @@ pub(crate) fn reject_ingress_policy(
         vault_us,
         redacted_count,
     );
+    state.telemetry.set_request_engagement(req_id, engagement_id);
     if let Some(mut rec) = trace {
         rec.request_id = req_id;
         state.telemetry.record_trace_prompt(rec);
@@ -1477,8 +1597,12 @@ fn rehydrate_and_guard_non_stream_json(
                                     ));
                                     break;
                                 }
-                                let verdict =
-                                    state.policy.evaluate_tool_call(session_id, &name, args_str);
+                                let verdict = state.policy.evaluate_tool_call_with_team(
+                                    session_id,
+                                    &name,
+                                    args_str,
+                                    team_policy,
+                                );
                                 if verdict.decision.is_blocking() && policy_block.is_none() {
                                     policy_block = Some((
                                         verdict.decision.label().to_string(),
@@ -1527,6 +1651,48 @@ pub(crate) fn parse_mode_header(value: &str) -> Option<GatewayMode> {
         "anonymize" | "anon" | "on" => Some(GatewayMode::Anonymize),
         "hybrid" => Some(GatewayMode::Hybrid),
         _ => None,
+    }
+}
+
+/// Validates and extracts optional `X-Engagement-Id` header for cryptographic Vault/audit isolation
+/// between audited clients (must be 1..=64 ASCII `[A-Za-z0-9._-]`, fail-closed 400 on invalid chars).
+pub(crate) fn extract_engagement_id(headers: &HeaderMap) -> Result<Option<String>, Response> {
+    let Some(raw) = headers.get("x-engagement-id") else {
+        return Ok(None);
+    };
+    let s = raw
+        .to_str()
+        .map(str::trim)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "invalid X-Engagement-Id header encoding".to_string()))?;
+    if s.is_empty() {
+        return Ok(None);
+    }
+    if s.len() > 64
+        || s == "."
+        || s == ".."
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+    {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "invalid X-Engagement-Id '{s}': allowed 1..=64 ASCII chars [A-Za-z0-9._-]"
+            ),
+        ));
+    }
+    Ok(Some(s.to_string()))
+}
+
+/// Scopes a session key by engagement (`eng:{engagement}::{session}`) so Vault XChaCha20-Poly1305 keys,
+/// HA Redis namespaces, and IFC taint lattices are cryptographically isolated per audited client.
+pub(crate) fn scope_session_with_engagement(
+    session_id: String,
+    engagement_id: Option<&str>,
+) -> String {
+    match engagement_id {
+        Some(eng) => format!("eng:{eng}::{session_id}"),
+        None => session_id,
     }
 }
 

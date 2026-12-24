@@ -10,7 +10,7 @@ pub use audit::{
 };
 pub use compliance::{
     ComplianceReport, GovernanceEventSummary, generate_compliance_report,
-    render_compliance_markdown,
+    generate_compliance_report_filtered, render_compliance_markdown,
 };
 pub use dispatch::{
     AlertEvent, format_cef_syslog, sign_hmac_sha256_hex, spawn_alert_dispatcher,

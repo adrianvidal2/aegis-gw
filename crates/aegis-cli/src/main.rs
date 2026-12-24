@@ -105,6 +105,10 @@ enum Commands {
         #[arg(long, default_value = "aegis-audit.jsonl")]
         audit: PathBuf,
 
+        /// Optional client engagement filter (matches `X-Engagement-Id` audit tag)
+        #[arg(long)]
+        engagement: Option<String>,
+
         /// Optional path to write machine-readable JSON compliance report
         #[arg(long)]
         json_out: Option<PathBuf>,
@@ -183,6 +187,41 @@ enum Commands {
     Model {
         #[command(subcommand)]
         action: ModelCommands,
+    },
+
+    /// Export anonymized HITL Active Learning feedback or inspect bounded threshold recommendations
+    Learning {
+        #[command(subcommand)]
+        action: LearningCommands,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum LearningCommands {
+    /// Export anonymized HITL feedback records to a JSONL dataset for offline v6 fine-tuning
+    Export {
+        /// Path to source learning feedback JSONL (defaults to `aegis-learning-feedback.jsonl`)
+        #[arg(short = 'i', long, default_value = "aegis-learning-feedback.jsonl")]
+        input: PathBuf,
+
+        /// Destination JSONL output file
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+
+    /// Compute bounded Beta-Binomial threshold recommendations from anonymized HITL feedback
+    Recommendations {
+        /// Path to source learning feedback JSONL
+        #[arg(short = 'i', long, default_value = "aegis-learning-feedback.jsonl")]
+        input: PathBuf,
+
+        /// Current Tier-1 injection threshold
+        #[arg(long, default_value_t = 0.85)]
+        injection_threshold: f32,
+
+        /// Current Tier-1 tool poisoning threshold
+        #[arg(long, default_value_t = 0.80)]
+        tool_poisoning_threshold: f32,
     },
 }
 
@@ -282,10 +321,14 @@ fn main() -> Result<()> {
         }
         Commands::ComplianceReport {
             audit,
+            engagement,
             json_out,
             markdown_out,
         } => {
-            let report = aegis_telemetry::generate_compliance_report(&audit)?;
+            let report = aegis_telemetry::generate_compliance_report_filtered(
+                &audit,
+                engagement.as_deref(),
+            )?;
             let md = aegis_telemetry::render_compliance_markdown(&report);
             print!("{md}");
             if let Some(jpath) = json_out {
@@ -470,6 +513,35 @@ fn main() -> Result<()> {
                 rt.block_on(run_model_pull(&url, &sha256, &out))
             }
             ModelCommands::Verify { dir } => run_model_verify(&dir),
+        },
+        Commands::Learning { action } => match action {
+            LearningCommands::Export { input, out } => {
+                let records = aegis_policy::load_feedback_jsonl(&input)?;
+                aegis_policy::write_feedback_jsonl(&out, &records)?;
+                println!(
+                    "LEARNING EXPORT OK: {} anonymized feedback record(s) exported from {} -> {}",
+                    records.len(),
+                    input.display(),
+                    out.display()
+                );
+                Ok(())
+            }
+            LearningCommands::Recommendations {
+                input,
+                injection_threshold,
+                tool_poisoning_threshold,
+            } => {
+                let records = aegis_policy::load_feedback_jsonl(&input)?;
+                let recs = aegis_policy::compute_recommendations_from_records(
+                    &records,
+                    injection_threshold,
+                    tool_poisoning_threshold,
+                    5,
+                    (0.65, 0.90),
+                );
+                println!("{}", serde_json::to_string_pretty(&recs)?);
+                Ok(())
+            }
         },
         Commands::Bench {
             target,
