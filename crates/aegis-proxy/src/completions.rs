@@ -1217,6 +1217,10 @@ fn inspect_sse_tool_calls(
         return None;
     }
     line_buf.push_str(text);
+    if line_buf.len() > 1024 * 1024 && !line_buf.contains('\n') {
+        line_buf.clear();
+        return None;
+    }
     while let Some(nl) = line_buf.find('\n') {
         let line = line_buf[..nl].trim().to_string();
         line_buf.drain(..=nl);

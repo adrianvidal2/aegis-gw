@@ -21,6 +21,8 @@ pub struct SseRehydratorPipe {
 }
 
 const MAX_CAPTURE_BYTES: usize = 32 * 1024;
+/// Hard ceiling on a single unterminated SSE line (1 MiB) to prevent OOM DoS from hostile upstreams.
+pub const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
 
 impl SseRehydratorPipe {
     pub fn new(entries: Vec<(String, Zeroizing<String>)>, capture_trace: bool) -> Self {
@@ -53,9 +55,19 @@ impl SseRehydratorPipe {
                 self.transform_line(&line, &mut out);
             } else if b != b'\r' {
                 self.line_buf.push(b);
+                if self.line_buf.len() >= MAX_SSE_LINE_BYTES {
+                    // Fail-safe DoS guard: flush oversized unterminated line verbatim and reset buffer
+                    let oversized = std::mem::take(&mut self.line_buf);
+                    out.extend_from_slice(&oversized);
+                }
             }
         }
         Bytes::from(out)
+    }
+
+    /// Current buffered bytes waiting for newline (used by stress/fuzz tests).
+    pub fn buffered_len(&self) -> usize {
+        self.line_buf.len()
     }
 
     /// Flushes any trailing line or held placeholder suffix at EOF.

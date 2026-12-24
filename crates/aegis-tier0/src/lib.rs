@@ -274,11 +274,11 @@ impl Tier0Engine {
             if digit_count >= 12 {
                 for m in self.iban_re.find_iter(text) {
                     let slice = &text[m.start()..m.end()];
-                    if slice.len() <= 42 && validate_iban(slice) {
+                    if let Some(valid_len) = trim_to_valid_prefix(slice, 42, 15, validate_iban) {
                         push_span(
                             &mut spans,
                             m.start(),
-                            m.end(),
+                            m.start() + valid_len,
                             EntityKind::Iban,
                             1.0,
                             "tier0:iban_mod97",
@@ -287,11 +287,13 @@ impl Tier0Engine {
                 }
                 for m in self.card_re.find_iter(text) {
                     let slice = &text[m.start()..m.end()];
-                    if slice.len() <= 25 && validate_luhn_card(slice) {
+                    if let Some(valid_len) =
+                        trim_to_valid_prefix(slice, 25, 13, validate_luhn_card)
+                    {
                         push_span(
                             &mut spans,
                             m.start(),
-                            m.end(),
+                            m.start() + valid_len,
                             EntityKind::CreditCard,
                             0.98,
                             "tier0:luhn",
@@ -556,6 +558,28 @@ fn is_valid_known_secret(s: &str) -> bool {
     false
 }
 
+/// Resolves greedy trailing word/digit capture (e.g. `"ES91 ... 1332 y"` or `"4532 ... 6467 2026"`)
+/// by trimming trailing space/hyphen-separated tokens until the algorithmic checksum succeeds.
+fn trim_to_valid_prefix(
+    slice: &str,
+    max_len: usize,
+    min_len: usize,
+    validator: fn(&str) -> bool,
+) -> Option<usize> {
+    let mut candidate = slice;
+    loop {
+        if candidate.len() <= max_len && validator(candidate) {
+            return Some(candidate.len());
+        }
+        // Trim one trailing space/hyphen-delimited group and retry
+        let sep_pos = candidate.rfind([' ', '-'])?;
+        candidate = &candidate[..sep_pos];
+        if candidate.len() < min_len {
+            return None;
+        }
+    }
+}
+
 fn push_span(
     spans: &mut Vec<Span>,
     start: usize,
@@ -717,5 +741,22 @@ mod tests {
         let priv_ips = spans.iter().filter(|s| s.kind == EntityKind::PrivateIp).count();
         assert_eq!(secrets, 5, "expected 5 secrets, got: {spans:?}");
         assert_eq!(priv_ips, 2, "expected 2 private IPv6s, got: {spans:?}");
+    }
+
+    #[test]
+    fn detects_iban_and_card_followed_by_short_words_or_year() {
+        let engine = Tier0Engine::new(&AnonymizerConfig::default()).unwrap();
+        let text = "Cuenta IBAN ES91 2100 0418 4502 0005 1332 y tarjeta 4532 1488 0343 6464 2026 para pago.";
+        let spans = engine.scan(text);
+        let iban = spans
+            .iter()
+            .find(|s| s.kind == EntityKind::Iban)
+            .expect("IBAN followed by ' y ' must not be swallowed");
+        assert_eq!(&text[iban.start..iban.end], "ES91 2100 0418 4502 0005 1332");
+        let card = spans
+            .iter()
+            .find(|s| s.kind == EntityKind::CreditCard)
+            .expect("Luhn card followed by ' 2026' must not be swallowed");
+        assert_eq!(&text[card.start..card.end], "4532 1488 0343 6464");
     }
 }

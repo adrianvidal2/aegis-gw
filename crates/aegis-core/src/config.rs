@@ -1264,6 +1264,50 @@ impl AegisConfig {
         Ok(())
     }
 
+    /// Runtime fail-closed verification executed by `aegis-gw serve` (separate from offline `check-config`).
+    /// Ensures that referenced `*_env` secrets are actually populated in the process environment.
+    pub fn validate_runtime_secrets(&self) -> Result<()> {
+        if self.server.profile == ServerProfile::Production {
+            let has_resolved_admin = self
+                .admin_auth
+                .keys
+                .iter()
+                .any(|k| k.role == AdminRole::Admin && k.resolved_key().is_some())
+                || (self.auth.oidc.enabled
+                    && self
+                        .auth
+                        .oidc
+                        .admin_role_map
+                        .values()
+                        .any(|&r| r == AdminRole::Admin));
+            if !has_resolved_admin {
+                bail!(
+                    "fail-closed production boot: zero resolved Admin credentials (export the env var referenced by [[admin_auth.keys]].key_env)"
+                );
+            }
+            let has_resolved_client = self.auth.keys.iter().any(|k| k.resolved_key().is_some())
+                || self.auth.oidc.enabled
+                || (self.server.data_tls.enabled
+                    && self
+                        .server
+                        .data_tls
+                        .client_ca_path
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty()));
+            if !has_resolved_client {
+                bail!(
+                    "fail-closed production boot: zero resolved Data Plane client credentials (export [[auth.keys]].key_env or enable OIDC/mTLS)"
+                );
+            }
+        }
+        if self.ha.enabled && self.ha.resolved_master_key().is_none() {
+            bail!(
+                "fail-closed HA boot: ha.master_key / ha.master_key_env resolved to empty secret"
+            );
+        }
+        Ok(())
+    }
+
     pub fn resolve_upstream(&self, model: &str) -> (&str, &UpstreamConfig) {
         for (name, up) in &self.upstreams {
             if up.models.iter().any(|m| m == model) {

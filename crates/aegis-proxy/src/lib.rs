@@ -103,10 +103,6 @@ impl GatewayState {
         data_local_addr: SocketAddr,
         config_path: Option<PathBuf>,
     ) -> Result<Arc<Self>> {
-        let telemetry = Arc::new(TelemetryStore::new(&config));
-        let tier0 = Arc::new(
-            Tier0Engine::new(&config.anonymizer).context("failed to build Tier 0 engine")?,
-        );
         let semantic: Arc<dyn SemanticDetector> = if config.semantic.enabled {
             Arc::new(
                 OnnxSemanticDetector::from_config(&config.semantic)
@@ -115,6 +111,19 @@ impl GatewayState {
         } else {
             Arc::new(NoopSemanticDetector)
         };
+        Self::new_with_semantic(config, data_local_addr, config_path, semantic)
+    }
+
+    pub fn new_with_semantic(
+        config: AegisConfig,
+        data_local_addr: SocketAddr,
+        config_path: Option<PathBuf>,
+        semantic: Arc<dyn SemanticDetector>,
+    ) -> Result<Arc<Self>> {
+        let telemetry = Arc::new(TelemetryStore::new(&config));
+        let tier0 = Arc::new(
+            Tier0Engine::new(&config.anonymizer).context("failed to build Tier 0 engine")?,
+        );
         let ha_shared_secret = if config.ha.enabled {
             config.ha.resolved_master_key()
         } else {

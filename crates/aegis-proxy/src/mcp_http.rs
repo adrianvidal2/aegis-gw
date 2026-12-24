@@ -84,6 +84,7 @@ pub async fn handle_mcp_http(
         .get("mcp-session-id")
         .or_else(|| headers.get("x-gw-session"))
         .or_else(|| headers.get("x-aegis-session"))
+        .or_else(|| headers.get("x-session-id"))
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())

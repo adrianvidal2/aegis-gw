@@ -1,0 +1,11 @@
+# Exclude build artifacts, datasets, models, git history, and papers from Docker build context
+target/
+training/
+models/
+paper/
+docs/
+.git/
+.gitignore
+*.jsonl
+*.log
+aegis-gw.toml

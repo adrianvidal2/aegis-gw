@@ -17,6 +17,8 @@ pub struct SseStreamInspector {
     pub saw_done: bool,
 }
 
+const MAX_INSPECTOR_LINE_BYTES: usize = 1024 * 1024;
+
 impl SseStreamInspector {
     pub fn feed(&mut self, bytes: &[u8]) {
         for &b in bytes {
@@ -24,7 +26,12 @@ impl SseStreamInspector {
                 let line = std::mem::take(&mut self.line_buf);
                 self.process_line(&line);
             } else if b != b'\r' {
-                self.line_buf.push(b);
+                if self.line_buf.len() < MAX_INSPECTOR_LINE_BYTES {
+                    self.line_buf.push(b);
+                } else {
+                    // Drop oversized unterminated line to guarantee bounded RAM
+                    self.line_buf.clear();
+                }
             }
         }
     }

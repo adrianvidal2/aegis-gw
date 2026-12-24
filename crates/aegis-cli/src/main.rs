@@ -148,6 +148,37 @@ enum Commands {
         markdown_out: Option<PathBuf>,
     },
 
+    /// Run Block 6.1 load, SSE burst, RAM soak, and scheduler/budget contention stress suite
+    Stress {
+        /// Optional TOML config (e.g. aegis-gw.toml to include real Tier-1 ONNX v5)
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+
+        /// Peak concurrency for S1 ramp / S2 SSE burst
+        #[arg(short = 'j', long, default_value_t = 150)]
+        concurrency: usize,
+
+        /// Total duration in seconds for S1 ramp steps
+        #[arg(short = 'd', long, default_value_t = 30)]
+        duration_secs: u64,
+
+        /// Duration in seconds for S3 memory & TTL soak test
+        #[arg(long, default_value_t = 60)]
+        soak_secs: u64,
+
+        /// Stress profile: all | mixed | pii-heavy | sse-burst | attack-flood | soak | contention
+        #[arg(long, default_value = "all")]
+        profile: String,
+
+        /// Optional path to write Markdown stress report
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+
+        /// Optional path to write machine-readable JSON stress report
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+    },
+
     /// Download or cryptographically verify Tier-1 ONNX model bundles (SHA-256)
     Model {
         #[command(subcommand)]
@@ -371,6 +402,7 @@ fn main() -> Result<()> {
                 up.base_url = url;
             }
             cfg.validate()?;
+            cfg.validate_runtime_secrets()?;
 
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(cfg.server.worker_threads)
@@ -389,6 +421,46 @@ fn main() -> Result<()> {
                 .enable_all()
                 .build()?;
             rt.block_on(aegis_tui::run_tui(admin_url, refresh_ms, admin_key))
+        }
+        Commands::Stress {
+            config,
+            concurrency,
+            duration_secs,
+            soak_secs,
+            profile,
+            out_md,
+            out_json,
+        } => {
+            let cfg = match config {
+                Some(path) => AegisConfig::from_file(path)?,
+                None => AegisConfig::default(),
+            };
+            let parsed_profile = aegis_bench::StressProfile::parse(&profile)?;
+            let opts = aegis_bench::StressOptions {
+                concurrency,
+                duration_secs,
+                soak_secs,
+                profile: parsed_profile,
+            };
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .enable_all()
+                .build()?;
+            let report = rt.block_on(aegis_bench::run_stress_suite(&cfg, &opts))?;
+            let md = aegis_bench::render_stress_markdown(&report);
+            print!("{md}");
+            if let Some(mpath) = out_md {
+                std::fs::write(&mpath, &md)?;
+                println!("\nWrote Markdown stress report -> {}", mpath.display());
+            }
+            if let Some(jpath) = out_json {
+                std::fs::write(&jpath, serde_json::to_string_pretty(&report)?)?;
+                println!("Wrote JSON stress report -> {}", jpath.display());
+            }
+            if !report.overall_passed {
+                anyhow::bail!("Aegis-GW stress suite failed one or more strict pass gates");
+            }
+            Ok(())
         }
         Commands::Model { action } => match action {
             ModelCommands::Pull { url, sha256, out } => {

@@ -1036,8 +1036,11 @@ fn rehydrate_and_guard_anthropic_json(
     }
 }
 
+const MAX_ANTHROPIC_SSE_LINE_BYTES: usize = 1024 * 1024;
+const MAX_ANTHROPIC_CAPTURE_BYTES: usize = 32 * 1024;
+
 struct AnthropicSsePipe {
-    line_buf: String,
+    line_buf: Vec<u8>,
     rehydrator: Option<StreamRehydrator>,
     capture: bool,
     raw_capture: String,
@@ -1054,7 +1057,7 @@ impl AnthropicSsePipe {
             Some(StreamRehydrator::new(pairs))
         };
         Self {
-            line_buf: String::new(),
+            line_buf: Vec::with_capacity(512),
             rehydrator,
             capture,
             raw_capture: String::new(),
@@ -1070,110 +1073,138 @@ impl AnthropicSsePipe {
         policy: &aegis_policy::PolicyEngine,
         session_id: &str,
     ) -> Result<Bytes, (String, String)> {
-        self.line_buf.push_str(&String::from_utf8_lossy(chunk));
-        let mut out = String::new();
+        let mut out = Vec::with_capacity(chunk.len() + 64);
 
-        while let Some(pos) = self.line_buf.find('\n') {
-            let line = self.line_buf[..pos].trim_end_matches('\r').to_string();
-            self.line_buf.drain(..=pos);
-
-            if let Some(data_raw) = line.strip_prefix("data:") {
-                let data = data_raw.trim();
-                if let Ok(mut val) = serde_json::from_str::<Value>(data) {
-                    let ev_type = val
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-
-                    match ev_type.as_str() {
-                        "message_start" => {
-                            if let Some(it) = val
-                                .pointer("/message/usage/input_tokens")
-                                .and_then(Value::as_u64)
-                            {
-                                self.input_tokens = it;
-                            }
-                        }
-                        "message_delta" => {
-                            if let Some(ot) = val
-                                .pointer("/usage/output_tokens")
-                                .and_then(Value::as_u64)
-                            {
-                                self.output_tokens = ot;
-                            }
-                        }
-                        "content_block_start" => {
-                            if val.pointer("/content_block/type").and_then(Value::as_str)
-                                == Some("tool_use")
-                                && let Some(name) =
-                                    val.pointer("/content_block/name").and_then(Value::as_str)
-                            {
-                                let v = policy.evaluate_tool_call(session_id, name, "{}");
-                                if v.decision.is_blocking() {
-                                    return Err((
-                                        v.decision.rule().unwrap_or("policy").to_string(),
-                                        v.decision.reason().unwrap_or("blocked").to_string(),
-                                    ));
-                                }
-                            }
-                        }
-                        "content_block_delta" => {
-                            if let Some(delta) = val.get_mut("delta").and_then(Value::as_object_mut)
-                                && let Some(Value::String(txt)) = delta.get_mut("text")
-                            {
-                                if self.capture {
-                                    self.raw_capture.push_str(txt);
-                                }
-                                if let Some(ref mut reh) = self.rehydrator {
-                                    let replaced = reh.push(txt);
-                                    if self.capture {
-                                        self.rehydrated_capture.push_str(&replaced);
-                                    }
-                                    *txt = replaced;
-                                } else if self.capture {
-                                    self.rehydrated_capture.push_str(txt);
-                                }
-                                out.push_str("data: ");
-                                out.push_str(&val.to_string());
-                                out.push('\n');
-                                continue;
-                            }
-                        }
-                        "content_block_stop" => {
-                            if let Some(ref mut reh) = self.rehydrator {
-                                let flushed = reh.flush();
-                                if !flushed.is_empty() {
-                                    if self.capture {
-                                        self.rehydrated_capture.push_str(&flushed);
-                                    }
-                                    let flush_ev = json!({
-                                        "type": "content_block_delta",
-                                        "index": val.get("index").cloned().unwrap_or_else(|| json!(0)),
-                                        "delta": { "type": "text_delta", "text": flushed }
-                                    });
-                                    out.push_str("event: content_block_delta\ndata: ");
-                                    out.push_str(&flush_ev.to_string());
-                                    out.push_str("\n\n");
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
+        for &b in chunk {
+            if b == b'\n' {
+                let raw_line = std::mem::take(&mut self.line_buf);
+                self.transform_line(&raw_line, policy, session_id, &mut out)?;
+            } else if b != b'\r' {
+                self.line_buf.push(b);
+                if self.line_buf.len() >= MAX_ANTHROPIC_SSE_LINE_BYTES {
+                    let oversized = std::mem::take(&mut self.line_buf);
+                    out.extend_from_slice(&oversized);
                 }
             }
-
-            out.push_str(&line);
-            out.push('\n');
         }
 
         Ok(Bytes::from(out))
     }
 
+    fn transform_line(
+        &mut self,
+        raw_line: &[u8],
+        policy: &aegis_policy::PolicyEngine,
+        session_id: &str,
+        out: &mut Vec<u8>,
+    ) -> Result<(), (String, String)> {
+        let Ok(line) = std::str::from_utf8(raw_line) else {
+            out.extend_from_slice(raw_line);
+            out.push(b'\n');
+            return Ok(());
+        };
+
+        if let Some(data_raw) = line.strip_prefix("data:") {
+            let data = data_raw.trim();
+            if let Ok(mut val) = serde_json::from_str::<Value>(data) {
+                let ev_type = val
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+
+                match ev_type.as_str() {
+                    "message_start" => {
+                        if let Some(it) = val
+                            .pointer("/message/usage/input_tokens")
+                            .and_then(Value::as_u64)
+                        {
+                            self.input_tokens = it;
+                        }
+                    }
+                    "message_delta" => {
+                        if let Some(ot) = val
+                            .pointer("/usage/output_tokens")
+                            .and_then(Value::as_u64)
+                        {
+                            self.output_tokens = ot;
+                        }
+                    }
+                    "content_block_start" => {
+                        if val.pointer("/content_block/type").and_then(Value::as_str)
+                            == Some("tool_use")
+                            && let Some(name) =
+                                val.pointer("/content_block/name").and_then(Value::as_str)
+                        {
+                            let v = policy.evaluate_tool_call(session_id, name, "{}");
+                            if v.decision.is_blocking() {
+                                return Err((
+                                    v.decision.rule().unwrap_or("policy").to_string(),
+                                    v.decision.reason().unwrap_or("blocked").to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    "content_block_delta" => {
+                        if let Some(delta) = val.get_mut("delta").and_then(Value::as_object_mut)
+                            && let Some(Value::String(txt)) = delta.get_mut("text")
+                        {
+                            if self.capture && self.raw_capture.len() < MAX_ANTHROPIC_CAPTURE_BYTES {
+                                self.raw_capture.push_str(txt);
+                            }
+                            if let Some(ref mut reh) = self.rehydrator {
+                                let replaced = reh.push(txt);
+                                if self.capture
+                                    && self.rehydrated_capture.len() < MAX_ANTHROPIC_CAPTURE_BYTES
+                                {
+                                    self.rehydrated_capture.push_str(&replaced);
+                                }
+                                *txt = replaced;
+                            } else if self.capture
+                                && self.rehydrated_capture.len() < MAX_ANTHROPIC_CAPTURE_BYTES
+                            {
+                                self.rehydrated_capture.push_str(txt);
+                            }
+                            out.extend_from_slice(b"data: ");
+                            out.extend_from_slice(val.to_string().as_bytes());
+                            out.push(b'\n');
+                            return Ok(());
+                        }
+                    }
+                    "content_block_stop" => {
+                        if let Some(ref mut reh) = self.rehydrator {
+                            let flushed = reh.flush();
+                            if !flushed.is_empty() {
+                                if self.capture
+                                    && self.rehydrated_capture.len() < MAX_ANTHROPIC_CAPTURE_BYTES
+                                {
+                                    self.rehydrated_capture.push_str(&flushed);
+                                }
+                                let flush_ev = json!({
+                                    "type": "content_block_delta",
+                                    "index": val.get("index").cloned().unwrap_or_else(|| json!(0)),
+                                    "delta": { "type": "text_delta", "text": flushed }
+                                });
+                                out.extend_from_slice(b"event: content_block_delta\ndata: ");
+                                out.extend_from_slice(flush_ev.to_string().as_bytes());
+                                out.extend_from_slice(b"\n\n");
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        out.extend_from_slice(raw_line);
+        out.push(b'\n');
+        Ok(())
+    }
+
     fn finish(&mut self) -> Bytes {
-        let mut out = String::new();
+        let mut out = Vec::new();
         if !self.line_buf.is_empty() {
-            out.push_str(&self.line_buf);
+            out.extend_from_slice(&self.line_buf);
             self.line_buf.clear();
         }
         Bytes::from(out)

@@ -1,6 +1,8 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
+
+static ORT_ENV: OnceLock<Environment> = OnceLock::new();
 
 use aegis_core::{SemanticConfig, SemanticDetector, SemanticReport, Span};
 use anyhow::{Context, Result};
@@ -28,7 +30,6 @@ use crate::window::split_sliding_windows;
 ///   - `injection_logits` (`f32[1, 2]`)
 ///   - `tool_poisoning_logits` (`f32[1, 2]`)
 pub struct OnnxSemanticDetector {
-    _env: Environment,
     session: Arc<Mutex<Session>>,
     tokenizer: Arc<Tokenizer>,
     meta: Arc<ModelMetadata>,
@@ -52,13 +53,20 @@ impl OnnxSemanticDetector {
             )
         })?;
 
-        let env = ort::init()
-            .with_name("aegis-tier1")
-            .build()
-            .map_err(|e| anyhow::anyhow!("failed to initialize ORT environment: {e}"))?;
+        let env = match ORT_ENV.get() {
+            Some(existing) => existing,
+            None => {
+                let built = ort::init()
+                    .with_name("aegis-tier1")
+                    .build()
+                    .map_err(|e| anyhow::anyhow!("failed to initialize ORT environment: {e}"))?;
+                let _ = ORT_ENV.set(built);
+                ORT_ENV.get().expect("ORT_ENV initialized")
+            }
+        };
 
         let threads = cfg.intra_op_threads.clamp(1, 8);
-        let session = Session::builder(&env)
+        let session = Session::builder(env)
             .map_err(|e| anyhow::anyhow!("failed to create ORT session builder: {e}"))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| anyhow::anyhow!("failed to set ORT optimization level: {e}"))?
@@ -86,7 +94,6 @@ impl OnnxSemanticDetector {
         let version_hash = *hasher.finalize().as_bytes();
 
         Ok(Self {
-            _env: env,
             session: Arc::new(Mutex::new(session)),
             tokenizer: Arc::new(tokenizer),
             meta: Arc::new(meta),

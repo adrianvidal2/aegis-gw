@@ -1,3 +1,4 @@
+pub mod stress;
 pub mod suite_mcp;
 pub mod suite_neural;
 pub mod suite_pii;
@@ -11,6 +12,9 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub use stress::{
+    StressOptions, StressProfile, StressReport, render_stress_markdown, run_stress_suite,
+};
 pub use suite_mcp::{McpFamilyMetrics, McpSuiteReport, run_mcp_suite};
 pub use suite_neural::{BinaryHeadMetrics, NeuralSuiteReport, run_neural_suite};
 pub use suite_pii::{PiiSuiteReport, PiiTrackMetrics, run_pii_suite};
