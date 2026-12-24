@@ -221,6 +221,7 @@ async fn e2e_oidc_jwks_and_per_team_policies_with_unlimited_and_finite_budgets()
             models: vec!["qwen4".to_string(), "gpt-cloud".to_string()],
             api_key: None,
             api_key_env: None,
+            ..UpstreamConfig::default()
         },
     );
     cfg.validate().expect("valid stage 5.3 config");

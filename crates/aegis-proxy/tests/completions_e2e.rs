@@ -351,6 +351,7 @@ async fn e2e_hybrid_divert_blake3_cache_and_rpm_limit() {
             models: vec!["gpt-cloud".to_string()],
             api_key: None,
             api_key_env: None,
+            ..UpstreamConfig::default()
         },
     );
     cfg.auth.keys.push(AuthKeyConfig {

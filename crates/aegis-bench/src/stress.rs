@@ -409,6 +409,7 @@ async fn spawn_stress_gateway(
             queue_timeout_ms,
             request_timeout_ms: 15_000,
             models: vec!["qwen4".to_string(), "qwen4-s2".to_string()],
+            ..UpstreamConfig::default()
         },
     );
     cfg.upstreams = upstreams;

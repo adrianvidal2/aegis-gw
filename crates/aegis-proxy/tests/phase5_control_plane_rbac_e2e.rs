@@ -47,6 +47,7 @@ fn build_rbac_config(audit_path: String) -> AegisConfig {
             models: vec!["qwen4".to_string()],
             api_key: None,
             api_key_env: None,
+            ..UpstreamConfig::default()
         },
     );
     cfg

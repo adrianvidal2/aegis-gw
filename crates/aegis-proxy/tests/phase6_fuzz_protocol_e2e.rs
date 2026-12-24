@@ -221,6 +221,7 @@ async fn f3_fuzz_hostile_json_and_crlf_headers_across_openai_anthropic_mcp() {
             models: vec!["qwen4".to_string()],
             api_key: None,
             api_key_env: None,
+            ..UpstreamConfig::default()
         },
     );
 

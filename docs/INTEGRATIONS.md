@@ -37,6 +37,54 @@ resp = client.chat.completions.create(
     messages=[{"role": "user", "content": "Resume el caso de Sofía Méndez (DNI 12345678Z)."}],
 )
 print(resp.choices[0].message.content)
+
+# También soporta de forma nativa OpenAI Responses API (`/v1/responses`, streaming SSE + IFC Trifecta):
+r = client.responses.create(
+    model="gpt-4.1",
+    instructions="Eres un asistente corporativo RGPD.",
+    input="Verifica el IBAN ES91 2100 0418 4502 0005 1332.",
+)
+print(r.output_text)
+```
+
+---
+
+## 2b. Microsoft Azure OpenAI (SDK Oficial)
+
+Soporte nativo de `/openai/deployments/{deployment}/chat/completions` y `/responses` con cabecera `api-key` y `?api-version=`:
+
+```python
+from openai import AzureOpenAI
+
+client = AzureOpenAI(
+    azure_endpoint="http://127.0.0.1:8090",
+    api_key="tu_api_key_aegis",            # Aceptada vía cabecera nativa `api-key`
+    api_version="2025-03-01-preview",
+    default_headers={"X-Session-Id": "banca-caso-901"},
+)
+
+resp = client.chat.completions.create(
+    model="gpt-4o-eu",
+    messages=[{"role": "user", "content": "Consulta expediente de DNI 12345678Z."}],
+)
+print(resp.choices[0].message.content)
+```
+
+---
+
+## 2c. Google Gemini / Vertex AI (`generateContent` & `streamGenerateContent`)
+
+Soporte nativo de `/v1beta/models/{model}:generateContent` y `:streamGenerateContent?alt=sse` con cabecera `x-goog-api-key`, anonimización/rehidratación (incluyendo *thoughts*) y bloqueo *Lethal Trifecta* sobre `functionResponse` → `functionCall`:
+
+```bash
+curl -s "http://127.0.0.1:8090/v1beta/models/gemini-2.5-pro:generateContent" \
+  -H "Content-Type: application/json" \
+  -H "x-goog-api-key: tu_api_key_aegis" \
+  -H "X-Session-Id: gemini-caso-42" \
+  -d '{
+    "systemInstruction": {"parts": [{"text": "Asistente clínico RGPD."}]},
+    "contents": [{"role": "user", "parts": [{"text": "Resume el historial del DNI 12345678Z."}]}]
+  }'
 ```
 
 ---

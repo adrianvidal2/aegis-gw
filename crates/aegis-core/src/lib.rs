@@ -8,7 +8,7 @@ pub use config::{
     AnonymizerConfig, AuthConfig, AuthKeyConfig, GatewayMode, HaConfig, ManagedSecretConfig,
     McpConfig, McpServerConfig, OidcConfig, PolicyConfig, SemanticConfig, ServerProfile,
     SiemConfig, SiemFormat, SiemSink, TeamPolicyConfig, TlsConfig, UpstreamConfig,
-    VaultSecretsConfig, constant_time_secret_eq,
+    UpstreamProvider, VaultSecretsConfig, constant_time_secret_eq,
 };
 pub use detector::{EntityKind, NoopSemanticDetector, SemanticDetector, SemanticReport, Span};
 pub use identity::{

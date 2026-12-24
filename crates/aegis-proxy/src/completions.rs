@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use aegis_core::{
     AuthSource, ClientIdentity, EntityKind, GatewayMode, MtlsPeerIdentity, PolicyDecision, Priority,
-    SemanticReport, TeamPolicyConfig,
+    SemanticReport, TeamPolicyConfig, UpstreamProvider,
 };
 use aegis_telemetry::{
     AlertEvent, EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord,
@@ -31,6 +31,19 @@ pub async fn handle_chat_completions(
     mtls: Option<Extension<MtlsPeerIdentity>>,
     headers: HeaderMap,
     body_bytes: Bytes,
+) -> Response {
+    handle_chat_completions_with_override(state, peer_addr, mtls, headers, body_bytes, None, None)
+        .await
+}
+
+pub(crate) async fn handle_chat_completions_with_override(
+    state: Arc<GatewayState>,
+    peer_addr: SocketAddr,
+    mtls: Option<Extension<MtlsPeerIdentity>>,
+    headers: HeaderMap,
+    body_bytes: Bytes,
+    model_override: Option<String>,
+    azure_api_version: Option<String>,
 ) -> Response {
     let ingress_start = Instant::now();
 
@@ -72,11 +85,15 @@ pub async fn handle_chat_completions(
         }
     };
 
-    let model = payload
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or("default")
-        .to_string();
+    let model = model_override
+        .clone()
+        .unwrap_or_else(|| {
+            payload
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("default")
+                .to_string()
+        });
 
     let stream = payload
         .get("stream")
@@ -291,6 +308,17 @@ pub async fn handle_chat_completions(
         }
     }
 
+    let is_azure_upstream = upstream_cfg.provider == UpstreamProvider::AzureOpenAi;
+    // If client called Azure deployment route without `model` in JSON, inject it when forwarding to OpenAI-compat local upstream
+    if !is_azure_upstream
+        && model_override.is_some()
+        && payload.get("model").and_then(Value::as_str).is_none()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("model".to_string(), json!(model));
+        modified_payload = true;
+    }
+
     let forward_body = if modified_payload {
         match serde_json::to_vec(&payload) {
             Ok(v) => Bytes::from(v),
@@ -305,10 +333,19 @@ pub async fn handle_chat_completions(
         body_bytes
     };
 
-    let upstream_url = format!(
-        "{}/v1/chat/completions",
-        upstream_cfg.base_url.trim_end_matches('/')
-    );
+    let upstream_url = if is_azure_upstream {
+        let deployment = upstream_cfg.resolve_azure_deployment(&model);
+        let ver = upstream_cfg.effective_api_version(azure_api_version.as_deref());
+        format!(
+            "{}/openai/deployments/{deployment}/chat/completions?api-version={ver}",
+            upstream_cfg.base_url.trim_end_matches('/')
+        )
+    } else {
+        format!(
+            "{}/v1/chat/completions",
+            upstream_cfg.base_url.trim_end_matches('/')
+        )
+    };
     let upstream_api_key = upstream_cfg.resolved_api_key();
     let request_timeout = Duration::from_millis(upstream_cfg.request_timeout_ms);
 
@@ -455,7 +492,11 @@ pub async fn handle_chat_completions(
         .header(header::CONTENT_TYPE, "application/json")
         .body(forward_body);
 
-    if let Some(ref key) = upstream_api_key {
+    if is_azure_upstream {
+        if let Some(ref key) = upstream_api_key {
+            req_builder = req_builder.header("api-key", key);
+        }
+    } else if let Some(ref key) = upstream_api_key {
         req_builder = req_builder.bearer_auth(key);
     } else if let Some(auth_hdr) = headers.get(header::AUTHORIZATION) {
         req_builder = req_builder.header(header::AUTHORIZATION, auth_hdr);
@@ -1590,14 +1631,33 @@ pub(crate) async fn resolve_identity_fast(
 
     let live_auth = state.current_auth();
 
-    // 1. Check API Key or optional OIDC JWT if Authorization: Bearer <token> is provided
+    // 1. Check API Key or optional OIDC JWT via:
+    //    - `Authorization: Bearer <token>` (OpenAI / OIDC / standard)
+    //    - `api-key: <token>` (native Microsoft Azure OpenAI SDKs)
+    //    - `x-goog-api-key: <token>` (native Google Gemini GenAI SDKs)
     let bearer_token = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
         .map(str::trim);
 
-    if let Some(token) = bearer_token {
+    let provider_api_key = bearer_token
+        .or_else(|| {
+            headers
+                .get("api-key")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            headers
+                .get("x-goog-api-key")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+
+    if let Some(token) = provider_api_key {
         if let Some(key_cfg) = live_auth.find_key(token) {
             return Ok((
                 ClientIdentity {

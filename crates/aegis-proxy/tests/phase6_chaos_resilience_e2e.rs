@@ -153,6 +153,7 @@ fn ha_pod_cfg(mock_llm: SocketAddr, redis_addr: SocketAddr, timeout_ms: u64) -> 
             models: vec!["qwen4".to_string()],
             api_key: None,
             api_key_env: None,
+            ..UpstreamConfig::default()
         },
     );
     cfg
@@ -633,6 +634,7 @@ async fn c4_chaos_graceful_shutdown_drains_active_sse_streams_and_flips_readyz()
             models: vec!["qwen4".to_string()],
             api_key: None,
             api_key_env: None,
+            ..UpstreamConfig::default()
         },
     );
 
@@ -1010,6 +1012,7 @@ async fn c6_chaos_hostile_upstream_tcp_drop_and_502_releases_scheduler_slots() {
             models: vec!["qwen4".to_string()],
             api_key: None,
             api_key_env: None,
+            ..UpstreamConfig::default()
         },
     );
 

@@ -142,6 +142,7 @@ fn build_replica_config(mock_llm: SocketAddr, redis_addr: SocketAddr, master_key
             models: vec!["qwen4".to_string()],
             api_key: None,
             api_key_env: None,
+            ..UpstreamConfig::default()
         },
     );
     cfg.validate().expect("valid HA config");

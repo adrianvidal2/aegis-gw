@@ -20,6 +20,7 @@ async fn e2e_control_plane_security_overview_taint_pins_unpin_audit_and_playgrou
             queue_timeout_ms: 5_000,
             request_timeout_ms: 5_000,
             models: vec!["qwen4".to_string()],
+            ..UpstreamConfig::default()
         },
     );
     cfg.routing.default_upstream = "local".to_string();

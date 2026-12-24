@@ -143,6 +143,7 @@ async fn e2e_native_rustls_mtls_enforces_client_cert_and_attributes_cn() {
             models: vec!["qwen4".to_string()],
             api_key: None,
             api_key_env: None,
+            ..UpstreamConfig::default()
         },
     );
     cfg.validate().expect("valid mTLS config");

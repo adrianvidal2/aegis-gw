@@ -1,9 +1,12 @@
 pub mod anthropic;
+pub mod azure;
 pub mod completions;
+pub mod gemini;
 pub mod ha_redis;
 pub mod mcp_http;
 pub mod oidc;
 pub mod rate_limit;
+pub mod responses;
 pub mod scheduler;
 pub mod span_cache;
 pub mod sse_parser;
@@ -295,6 +298,23 @@ impl GatewayState {
 pub fn build_data_router(state: Arc<GatewayState>) -> Router {
     Router::new()
         .route("/v1/chat/completions", post(handle_chat_completions))
+        .route("/v1/responses", post(responses::handle_openai_responses))
+        .route(
+            "/openai/deployments/{deployment}/chat/completions",
+            post(azure::handle_azure_chat_completions),
+        )
+        .route(
+            "/openai/deployments/{deployment}/responses",
+            post(azure::handle_azure_responses),
+        )
+        .route(
+            "/v1beta/models/{model_action}",
+            post(gemini::handle_gemini_generate),
+        )
+        .route(
+            "/v1/models/{model_action}",
+            post(gemini::handle_gemini_generate),
+        )
         .route("/v1/messages", post(anthropic::handle_anthropic_messages))
         .route("/mcp/{server_id}", post(mcp_http::handle_mcp_http))
         .route("/v1/models", get(handle_models))

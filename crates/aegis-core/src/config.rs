@@ -790,9 +790,26 @@ fn default_local_only_entities() -> Vec<EntityKind> {
     vec![EntityKind::SecretKey, EntityKind::PrivateIp]
 }
 
+/// Protocol dialect spoken by a configured upstream LLM endpoint.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamProvider {
+    /// Standard OpenAI-compatible HTTP API (`/v1/chat/completions`, `/v1/responses`, Basalt, vLLM).
+    #[default]
+    OpenAiCompat,
+    /// Anthropic Messages API (`/v1/messages`, `x-api-key`).
+    Anthropic,
+    /// Microsoft Azure OpenAI (`/openai/deployments/{deployment}/...`, `api-key` + `api-version`).
+    AzureOpenAi,
+    /// Google Gemini / AI Studio (`x-goog-api-key`) or Vertex AI (`Authorization: Bearer`).
+    Gemini,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpstreamConfig {
     pub base_url: String,
+    #[serde(default)]
+    pub provider: UpstreamProvider,
     #[serde(default = "default_max_in_flight")]
     pub max_in_flight: usize,
     #[serde(default = "default_max_queue_depth")]
@@ -807,6 +824,30 @@ pub struct UpstreamConfig {
     pub api_key: Option<String>,
     #[serde(default)]
     pub api_key_env: Option<String>,
+    /// Default Azure OpenAI `api-version` query parameter (e.g. `"2025-03-01-preview"`).
+    #[serde(default)]
+    pub api_version: Option<String>,
+    /// Optional logical-model -> Azure deployment name alias mapping.
+    #[serde(default)]
+    pub deployment_map: BTreeMap<String, String>,
+}
+
+impl Default for UpstreamConfig {
+    fn default() -> Self {
+        Self {
+            base_url: "http://127.0.0.1:8080".to_string(),
+            provider: UpstreamProvider::OpenAiCompat,
+            max_in_flight: default_max_in_flight(),
+            max_queue_depth: default_max_queue_depth(),
+            queue_timeout_ms: default_queue_timeout_ms(),
+            request_timeout_ms: default_request_timeout_ms(),
+            models: Vec::new(),
+            api_key: None,
+            api_key_env: None,
+            api_version: None,
+            deployment_map: BTreeMap::new(),
+        }
+    }
 }
 
 /// Optional enterprise OIDC / JWT verification via cached JWKS (`enabled = false` by default).
@@ -1106,8 +1147,7 @@ impl Default for AegisConfig {
                 queue_timeout_ms: 60_000,
                 request_timeout_ms: 600_000,
                 models: vec!["qwen4".to_string()],
-                api_key: None,
-                api_key_env: None,
+                ..UpstreamConfig::default()
             },
         );
         Self {
@@ -1142,6 +1182,28 @@ impl UpstreamConfig {
             return Some(val);
         }
         None
+    }
+
+    /// Resolves the physical Azure deployment name for a requested deployment/model alias.
+    pub fn resolve_azure_deployment<'a>(&'a self, requested: &'a str) -> &'a str {
+        self.deployment_map
+            .get(requested)
+            .map(String::as_str)
+            .unwrap_or(requested)
+    }
+
+    /// Effective Azure `api-version` (client query param takes precedence over config default).
+    pub fn effective_api_version<'a>(&'a self, client_override: Option<&'a str>) -> &'a str {
+        client_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.api_version
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("2025-03-01-preview")
     }
 }
 
