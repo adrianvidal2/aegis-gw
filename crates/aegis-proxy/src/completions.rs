@@ -20,10 +20,12 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::GatewayState;
+use crate::dlp_guard::{inspect_inline_attachments, is_session_tainted, session_known_values};
 use crate::oidc::OidcVerifier;
+use crate::output_guard::apply_output_guard;
 use crate::scheduler::SchedulerError;
 use crate::sse_parser::SseStreamInspector;
-use crate::sse_rehydrate::SseRehydratorPipe;
+use crate::sse_rehydrate::{SseOutputGuard, SseRehydratorPipe};
 
 pub async fn handle_chat_completions(
     State(state): State<Arc<GatewayState>>,
@@ -121,6 +123,20 @@ pub(crate) async fn handle_chat_completions_with_override(
         };
 
     let session_id = resolve_session_id(&headers, &identity, &payload);
+
+    // Inspect inline document attachments (`input_file` / base64 docs) via aegis-dlp
+    if let Err((rule, reason)) =
+        inspect_inline_attachments(&state, &session_id, &payload, team_policy.as_ref()).await
+    {
+        let req_id = state.telemetry.next_request_id();
+        state.telemetry.record_policy_block(false);
+        state.telemetry.push_event(
+            EventLevel::Policy,
+            Some(req_id),
+            format!("#{req_id} BLOCKED inline attachment [{rule}]: {reason}"),
+        );
+        return policy_blocked_error(rule, &reason, "deny");
+    }
 
     // Enforce API key max_tokens cap if configured
     let mut modified_payload = false;
@@ -559,11 +575,18 @@ pub(crate) async fn handle_chat_completions_with_override(
         let telemetry = Arc::clone(&state.telemetry);
         let policy = Arc::clone(&state.policy);
         let session_for_stream = session_id.clone();
+        let og_cfg = state.policy.config().output_guard;
+        let og_tier0 = state.current_tier0();
+        let og_known = session_known_values(&state, &session_id);
+        let og_tainted = is_session_tainted(&state, &session_id);
 
         tokio::spawn(async move {
             let _permit_guard = permit;
             let mut inspector = SseStreamInspector::default();
-            let mut rehydrator_pipe = SseRehydratorPipe::new(rehydrate_pairs, capture_trace);
+            let mut rehydrator_pipe =
+                SseRehydratorPipe::new(rehydrate_pairs, capture_trace).with_output_guard(
+                    SseOutputGuard::new(og_cfg, og_tier0, og_known, og_tainted),
+                );
             let mut first_token_at: Option<Instant> = None;
             let mut last_broadcast = Instant::now();
             let mut byte_stream = upstream_resp.bytes_stream();
@@ -920,7 +943,10 @@ async fn anonymize_messages_payload(
                             tool_name.as_deref(),
                             s,
                             &msg_kinds,
-                            if state.semantic.is_active() {
+                            if state.semantic.is_active()
+                                || analysis.injection_score > 0.0
+                                || analysis.tool_poisoning_score > 0.0
+                            {
                                 Some(&sem_rep)
                             } else {
                                 None
@@ -988,7 +1014,10 @@ async fn anonymize_messages_payload(
                                     tool_name.as_deref(),
                                     s,
                                     &msg_kinds,
-                                    if state.semantic.is_active() {
+                                    if state.semantic.is_active()
+                                        || analysis.injection_score > 0.0
+                                        || analysis.tool_poisoning_score > 0.0
+                                    {
                                         Some(&sem_rep)
                                     } else {
                                         None
@@ -1115,7 +1144,10 @@ async fn evaluate_passthrough_ingress(
                 tool_name,
                 s,
                 &kinds,
-                if state.semantic.is_active() {
+                if state.semantic.is_active()
+                    || analysis.injection_score > 0.0
+                    || analysis.tool_poisoning_score > 0.0
+                {
                     Some(&sem_rep)
                 } else {
                     None
@@ -1151,7 +1183,10 @@ async fn evaluate_passthrough_ingress(
                         tool_name,
                         s,
                         &kinds,
-                        if state.semantic.is_active() {
+                        if state.semantic.is_active()
+                            || analysis.injection_score > 0.0
+                            || analysis.tool_poisoning_score > 0.0
+                        {
                             Some(&sem_rep)
                         } else {
                             None
@@ -1365,6 +1400,11 @@ fn rehydrate_and_guard_non_stream_json(
     let mut modified = false;
     let mut policy_block: Option<(String, String, String)> = None;
 
+    let og_cfg = state.policy.config().output_guard;
+    let og_tier0 = state.current_tier0();
+    let og_known = session_known_values(state, session_id);
+    let og_tainted = is_session_tainted(state, session_id);
+
     if let Some(choices) = val.get_mut("choices").and_then(Value::as_array_mut) {
         for choice in choices {
             if let Some(msg) = choice.get_mut("message").and_then(Value::as_object_mut) {
@@ -1377,6 +1417,22 @@ fn rehydrate_and_guard_non_stream_json(
                             *content = restored;
                             modified = true;
                         }
+                    }
+                    let og = apply_output_guard(content, &og_cfg, &og_tier0, &og_known, og_tainted);
+                    if let Some((rule, reason)) = og.blocked {
+                        policy_block = Some(("deny".to_string(), rule.to_string(), reason));
+                        break;
+                    }
+                    if og.modified {
+                        *content = og.text;
+                        modified = true;
+                    }
+                    for f in og.findings {
+                        state.telemetry.push_event(
+                            EventLevel::Policy,
+                            None,
+                            format!("OutputGuard [{}]: {}", f.rule, f.detail),
+                        );
                     }
                     reh_capture.push_str(content);
                 }

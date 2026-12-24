@@ -28,6 +28,8 @@ use crate::completions::{
     attach_aegis_headers, enforce_team_ingress_policy, json_error, parse_mode_header,
     policy_blocked_error, resolve_identity_fast, resolve_session_id, truncate_preview,
 };
+use crate::dlp_guard::{inspect_inline_attachments, is_session_tainted, session_known_values};
+use crate::output_guard::apply_output_guard;
 use crate::responses::scan_and_optionally_anonymize;
 use crate::scheduler::SchedulerError;
 use crate::sse_rehydrate::MAX_SSE_LINE_BYTES;
@@ -137,6 +139,26 @@ pub async fn handle_gemini_generate(
     let session_id = resolve_session_id(&headers, &identity, &payload);
     if let Some(ref ha) = state.ha_sync {
         ha.pull_vault_if_missing(&state.vault, &session_id).await;
+    }
+
+    // Inspect inline document attachments (`inlineData` base64 docs) via aegis-dlp
+    if let Err((rule, reason)) =
+        inspect_inline_attachments(&state, &session_id, &payload, team_policy.as_ref()).await
+    {
+        let req_id = state.telemetry.next_request_id();
+        record_blocked_gemini(
+            &state,
+            req_id,
+            &identity,
+            &model,
+            priority,
+            effective_mode,
+            stream,
+            ingress_start,
+            rule,
+            &reason,
+        );
+        return policy_blocked_error(rule, &reason, "deny");
     }
 
     let mut modified_payload = false;
@@ -1013,6 +1035,11 @@ fn rehydrate_and_guard_gemini_json(
     let mut modified = false;
     let mut policy_block: Option<(String, String, String)> = None;
 
+    let og_cfg = state.policy.config().output_guard;
+    let og_tier0 = state.current_tier0();
+    let og_known = session_known_values(state, session_id);
+    let og_tainted = is_session_tainted(state, session_id);
+
     if let Some(cands) = val.get_mut("candidates").and_then(Value::as_array_mut) {
         for cand in cands.iter_mut() {
             if let Some(parts) = cand
@@ -1028,6 +1055,21 @@ fn rehydrate_and_guard_gemini_json(
                             && restored != *txt
                         {
                             *txt = restored;
+                            modified = true;
+                        }
+                        let og = apply_output_guard(
+                            txt,
+                            &og_cfg,
+                            &og_tier0,
+                            &og_known,
+                            og_tainted,
+                        );
+                        if let Some((rule, reason)) = og.blocked {
+                            policy_block = Some(("deny".to_string(), rule.to_string(), reason));
+                            break;
+                        }
+                        if og.modified {
+                            *txt = og.text;
                             modified = true;
                         }
                         reh_cap.push_str(txt);

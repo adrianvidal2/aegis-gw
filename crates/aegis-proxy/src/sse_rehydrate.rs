@@ -1,9 +1,92 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
+use aegis_core::OutputGuardConfig;
+use aegis_tier0::Tier0Engine;
 use aegis_vault::StreamRehydrator;
 use bytes::Bytes;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
+
+use crate::output_guard::apply_output_guard;
+
+/// Optional streaming Output Guardrails context (anti Markdown Image Exfil + Novel Secret Scrubbing).
+pub struct SseOutputGuard {
+    pub cfg: OutputGuardConfig,
+    pub tier0: Arc<Tier0Engine>,
+    pub known_secrets: HashSet<String>,
+    pub session_tainted: bool,
+    pending_md: String,
+    pub findings_count: usize,
+}
+
+impl SseOutputGuard {
+    pub fn new(
+        cfg: OutputGuardConfig,
+        tier0: Arc<Tier0Engine>,
+        known_secrets: HashSet<String>,
+        session_tainted: bool,
+    ) -> Self {
+        Self {
+            cfg,
+            tier0,
+            known_secrets,
+            session_tainted,
+            pending_md: String::new(),
+            findings_count: 0,
+        }
+    }
+
+    /// Buffers potential `![alt](url)` Markdown image syntax across SSE chunks so split URLs
+    /// are caught and neutralized cleanly without corrupting normal text.
+    pub fn filter_delta(&mut self, piece: &str) -> String {
+        if !self.cfg.enabled || piece.is_empty() {
+            return piece.to_string();
+        }
+        self.pending_md.push_str(piece);
+
+        // Hold back tail if an unclosed `![...` or trailing `!` could be a split Markdown image
+        if let Some(bang_idx) = self.pending_md.rfind("![") {
+            let tail = &self.pending_md[bang_idx..];
+            if !tail.contains(')') && !tail.contains('\n') && tail.len() < 1024 {
+                let safe_prefix = self.pending_md[..bang_idx].to_string();
+                self.pending_md.drain(..bang_idx);
+                return self.scrub_ready(&safe_prefix);
+            }
+        } else if self.pending_md.ends_with('!') && self.pending_md.len() < 1024 {
+            let split = self.pending_md.len() - 1;
+            let safe_prefix = self.pending_md[..split].to_string();
+            self.pending_md.drain(..split);
+            return self.scrub_ready(&safe_prefix);
+        }
+
+        let ready = std::mem::take(&mut self.pending_md);
+        self.scrub_ready(&ready)
+    }
+
+    pub fn flush(&mut self) -> String {
+        if self.pending_md.is_empty() {
+            return String::new();
+        }
+        let ready = std::mem::take(&mut self.pending_md);
+        self.scrub_ready(&ready)
+    }
+
+    fn scrub_ready(&mut self, text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let outcome = apply_output_guard(
+            text,
+            &self.cfg,
+            &self.tier0,
+            &self.known_secrets,
+            self.session_tainted,
+        );
+        self.findings_count += outcome.findings.len();
+        outcome.text
+    }
+}
 
 /// Stateful SSE line transformer that re-hydrates anonymized placeholders across streaming chunks
 /// in `delta.content`, `delta.reasoning_content`, and `delta.tool_calls[i].function.arguments`.
@@ -13,6 +96,7 @@ pub struct SseRehydratorPipe {
     content_reh: StreamRehydrator,
     reasoning_reh: StreamRehydrator,
     tool_rehs: HashMap<usize, StreamRehydrator>,
+    output_guard: Option<SseOutputGuard>,
     last_id: String,
     last_model: String,
     capture_trace: bool,
@@ -34,6 +118,7 @@ impl SseRehydratorPipe {
             content_reh,
             reasoning_reh,
             tool_rehs: HashMap::new(),
+            output_guard: None,
             last_id: "chatcmpl-aegis".to_string(),
             last_model: String::new(),
             capture_trace,
@@ -42,8 +127,13 @@ impl SseRehydratorPipe {
         }
     }
 
+    pub fn with_output_guard(mut self, guard: SseOutputGuard) -> Self {
+        self.output_guard = Some(guard);
+        self
+    }
+
     pub fn is_noop(&self) -> bool {
-        self.entries.is_empty() && !self.capture_trace
+        self.entries.is_empty() && !self.capture_trace && self.output_guard.is_none()
     }
 
     /// Processes an incoming SSE byte chunk and returns transformed SSE bytes ready to forward.
@@ -140,15 +230,18 @@ impl SseRehydratorPipe {
                     .map(ToString::to_string)
                 {
                     self.capture_raw(&content);
-                    if !self.entries.is_empty() {
-                        let restored = self.content_reh.push(&content);
-                        self.capture_rehydrated(&restored);
-                        if restored != content {
-                            delta.insert("content".to_string(), Value::String(restored));
-                            modified = true;
-                        }
+                    let mut restored = if !self.entries.is_empty() {
+                        self.content_reh.push(&content)
                     } else {
-                        self.capture_rehydrated(&content);
+                        content.clone()
+                    };
+                    if let Some(ref mut og) = self.output_guard {
+                        restored = og.filter_delta(&restored);
+                    }
+                    self.capture_rehydrated(&restored);
+                    if restored != content {
+                        delta.insert("content".to_string(), Value::String(restored));
+                        modified = true;
                     }
                 }
 
@@ -216,11 +309,24 @@ impl SseRehydratorPipe {
     }
 
     fn emit_flush_delta(&mut self, out: &mut Vec<u8>) {
-        if self.entries.is_empty() {
+        if self.entries.is_empty() && self.output_guard.is_none() {
             return;
         }
-        let rem_content = self.content_reh.flush();
-        let rem_reasoning = self.reasoning_reh.flush();
+        let mut rem_content = if !self.entries.is_empty() {
+            self.content_reh.flush()
+        } else {
+            String::new()
+        };
+        if let Some(ref mut og) = self.output_guard {
+            let mut combined = og.filter_delta(&rem_content);
+            combined.push_str(&og.flush());
+            rem_content = combined;
+        }
+        let rem_reasoning = if !self.entries.is_empty() {
+            self.reasoning_reh.flush()
+        } else {
+            String::new()
+        };
         if !rem_content.is_empty() {
             self.capture_rehydrated(&rem_content);
         }

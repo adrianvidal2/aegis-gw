@@ -127,6 +127,25 @@ pub async fn handle_anthropic_messages(
 
     let mut policy_block: Option<(String, String, String)> = None;
 
+    // Inspect inline Anthropic `{"type": "document", "source": {"type": "base64", ...}}` attachments via aegis-dlp
+    if let Err((rule, reason)) = crate::dlp_guard::inspect_inline_attachments(
+        &state,
+        &session_id,
+        &payload,
+        team_policy.as_ref(),
+    )
+    .await
+    {
+        let req_id = state.telemetry.next_request_id();
+        state.telemetry.record_policy_block(false);
+        state.telemetry.push_event(
+            EventLevel::Policy,
+            Some(req_id),
+            format!("#{req_id} BLOCKED Anthropic document attachment [{rule}]: {reason}"),
+        );
+        return policy_blocked_error(rule, &reason, "deny");
+    }
+
     // Helper closure via function call to process a single text field
     if let Some(sys) = payload.get_mut("system") {
         match sys {
@@ -869,7 +888,10 @@ async fn process_text_field(
         source_name,
         s,
         &msg_kinds,
-        if state.semantic.is_active() {
+        if state.semantic.is_active()
+            || analysis.injection_score > 0.0
+            || analysis.tool_poisoning_score > 0.0
+        {
             Some(&sem_rep)
         } else {
             None

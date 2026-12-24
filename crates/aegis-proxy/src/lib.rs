@@ -1,10 +1,12 @@
 pub mod anthropic;
 pub mod azure;
 pub mod completions;
+pub mod dlp_guard;
 pub mod gemini;
 pub mod ha_redis;
 pub mod mcp_http;
 pub mod oidc;
+pub mod output_guard;
 pub mod rate_limit;
 pub mod responses;
 pub mod scheduler;
@@ -299,6 +301,7 @@ pub fn build_data_router(state: Arc<GatewayState>) -> Router {
     Router::new()
         .route("/v1/chat/completions", post(handle_chat_completions))
         .route("/v1/responses", post(responses::handle_openai_responses))
+        .route("/v1/files", post(dlp_guard::handle_openai_files))
         .route(
             "/openai/deployments/{deployment}/chat/completions",
             post(azure::handle_azure_chat_completions),

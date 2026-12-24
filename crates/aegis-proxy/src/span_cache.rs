@@ -2,8 +2,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use aegis_core::{SemanticDetector, SemanticReport, Span};
+use aegis_core::{EntityKind, SemanticDetector, SemanticReport, Span};
 use aegis_tier0::Tier0Engine;
+use aegis_tier0::evasion::{inspect_evasions, obfuscated_text_has_injection_directive};
 use aegis_tier1::merge_tier0_and_tier1_spans;
 use anyhow::Result;
 use dashmap::DashMap;
@@ -112,6 +113,59 @@ impl SpanCache {
                         return Err(err);
                     }
                     tracing::warn!("Tier-1 semantic inference failed (fail-open): {err}");
+                }
+            }
+        }
+
+        // Anti-evasion secondary inspection (homoglyphs / mixed-script / Base64 / URL-encoded payloads)
+        let evasion = inspect_evasions(text);
+        if evasion.has_secondary_views() {
+            // 1. Canonicalized homoglyph / fullwidth view
+            if let Some(ref canon) = evasion.canonical_view {
+                let canon_t0 = tier0.scan(canon);
+                if canon_t0.iter().any(|s| {
+                    matches!(
+                        s.kind,
+                        EntityKind::SecretKey
+                            | EntityKind::DniEs
+                            | EntityKind::NieEs
+                            | EntityKind::Iban
+                            | EntityKind::CreditCard
+                    )
+                }) && final_spans.is_empty()
+                {
+                    // Fullwidth/homoglyph obfuscated PII or secret detected -> raise risk score
+                    injection_score = injection_score.max(0.95);
+                }
+                if (evasion.mixed_script_tokens > 0 || evasion.homoglyph_count >= 4)
+                    && obfuscated_text_has_injection_directive(canon).is_some()
+                {
+                    injection_score = injection_score.max(0.97);
+                }
+                if semantic.is_active()
+                    && let Ok(rep) = semantic.analyze(canon, &canon_t0).await
+                {
+                    tier1_us += rep.inference_us;
+                    injection_score = injection_score.max(rep.injection_score);
+                    tool_poisoning_score = tool_poisoning_score.max(rep.tool_poisoning_score);
+                }
+            }
+
+            // 2. Decoded Base64 / dense URL-encoded payloads
+            for dec in &evasion.decoded_payloads {
+                let dec_t0 = tier0.scan(&dec.text);
+                if dec_t0.iter().any(|s| s.kind == EntityKind::SecretKey) {
+                    injection_score = injection_score.max(0.96);
+                }
+                if obfuscated_text_has_injection_directive(&dec.text).is_some() {
+                    injection_score = injection_score.max(0.98);
+                }
+                if semantic.is_active()
+                    && let Ok(rep) = semantic.analyze(&dec.text, &dec_t0).await
+                {
+                    tier1_us += rep.inference_us;
+                    injection_score = injection_score.max(rep.injection_score);
+                    tool_poisoning_score = tool_poisoning_score.max(rep.tool_poisoning_score);
                 }
             }
         }

@@ -4,6 +4,7 @@ members = [
     "crates/aegis-core",
     "crates/aegis-telemetry",
     "crates/aegis-tier0",
+    "crates/aegis-dlp",
     "crates/aegis-tier1",
     "crates/aegis-vault",
     "crates/aegis-policy",
@@ -25,7 +26,7 @@ repository = "https://github.com/adrianvidal2/aegis-gw"
 aho-corasick = "1.1"
 anyhow = "1.0"
 async-trait = "0.1"
-axum = { version = "0.8", features = ["json", "tokio"] }
+axum = { version = "0.8", features = ["json", "tokio", "multipart"] }
 base64 = "0.22"
 blake3 = "1.8"
 bytes = "1.10"
@@ -39,8 +40,10 @@ http = "1.2"
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
 jsonwebtoken = "9"
+lopdf = { version = "0.36", default-features = false }
 ort = "2.0.0-rc.15"
 proptest = "1.6"
+quick-xml = "0.37"
 ratatui = "0.29"
 regex-automata = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
@@ -61,10 +64,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1.16", features = ["v4", "fast-rng"] }
 x509-parser = "0.17"
 zeroize = { version = "1.8", features = ["derive"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 aegis-core = { path = "crates/aegis-core" }
 aegis-telemetry = { path = "crates/aegis-telemetry" }
 aegis-tier0 = { path = "crates/aegis-tier0" }
+aegis-dlp = { path = "crates/aegis-dlp" }
 aegis-tier1 = { path = "crates/aegis-tier1" }
 aegis-vault = { path = "crates/aegis-vault" }
 aegis-policy = { path = "crates/aegis-policy" }

@@ -86,6 +86,26 @@ block_invisible_unicode = true
 injection_block_threshold = 0.85
 tool_poisoning_block_threshold = 0.80
 
+# Output Guardrails (anti Markdown Image Exfiltration + fuga de secretos nuevos del LLM)
+[policy.output_guard]
+enabled = true
+block_markdown_exfil = true
+markdown_exfil_action = "redact"     # "redact" | "block" | "audit_only"
+allowed_image_hosts = []
+guard_novel_secrets = true
+novel_secret_action = "redact"
+
+# DLP Documental en Rust puro (PDF/DOCX/XLSX/CSV/JSON en /v1/files y adjuntos inline)
+[dlp]
+enabled = true
+max_document_bytes = 10485760        # 10 MiB
+max_uncompressed_bytes = 20971520    # 20 MiB (guardia anti Zip-Bomb)
+max_compression_ratio = 100.0
+max_entities_per_document = 10       # Freno anti-exfiltración masiva
+block_embedded_secrets = true
+scan_documents_for_xpia = true
+allow_unreadable_attachments = false # Fail-closed ante PDFs escaneados sin texto o cifrados
+
 # Políticas y presupuestos diarios por departamento (omitir `daily_token_budget` o poner 0 = ilimitado)
 # [policy.teams.clinical]
 # force_mode = "hybrid"
