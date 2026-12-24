@@ -1,5 +1,6 @@
 pub mod anthropic;
 pub mod completions;
+pub mod ha_redis;
 pub mod mcp_http;
 pub mod oidc;
 pub mod rate_limit;
@@ -48,6 +49,7 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::completions::handle_chat_completions;
+use crate::ha_redis::HaStateSync;
 use crate::oidc::OidcVerifier;
 use crate::rate_limit::RpmLimiter;
 use crate::scheduler::UpstreamScheduler;
@@ -78,6 +80,7 @@ pub struct GatewayState {
     pub tier0: Arc<Tier0Engine>,
     pub semantic: Arc<dyn SemanticDetector>,
     pub vault: Arc<VaultStore>,
+    pub ha_sync: Option<Arc<HaStateSync>>,
     pub secrets: Arc<SecretBroker>,
     pub policy: Arc<PolicyEngine>,
     pub hitl: Arc<HitlQueue>,
@@ -112,7 +115,16 @@ impl GatewayState {
         } else {
             Arc::new(NoopSemanticDetector)
         };
-        let vault = Arc::new(VaultStore::new(&config.anonymizer));
+        let ha_shared_secret = if config.ha.enabled {
+            config.ha.resolved_master_key()
+        } else {
+            None
+        };
+        let vault = Arc::new(VaultStore::new_with_shared_key(
+            &config.anonymizer,
+            ha_shared_secret.as_deref(),
+        ));
+        let ha_sync = HaStateSync::from_config(&config.ha).map(Arc::new);
         let secrets = Arc::new(SecretBroker::from_config(&config.vault));
         let policy = Arc::new(PolicyEngine::new(config.policy.clone()));
         let hitl = Arc::new(HitlQueue::new(config.policy.hitl_timeout_secs));
@@ -169,6 +181,7 @@ impl GatewayState {
             tier0,
             semantic,
             vault,
+            ha_sync,
             secrets,
             policy,
             hitl,

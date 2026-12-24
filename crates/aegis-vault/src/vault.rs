@@ -125,8 +125,19 @@ pub struct VaultStore {
 
 impl VaultStore {
     pub fn new(cfg: &AnonymizerConfig) -> Self {
-        let mut master = [0u8; 32];
-        OsRng.fill_bytes(&mut master);
+        Self::new_with_shared_key(cfg, None)
+    }
+
+    /// Creates a `VaultStore` using either a random ephemeral master key (single-node default)
+    /// or a deterministic BLAKE3-derived cluster key (for multi-replica HA with client-side encryption).
+    pub fn new_with_shared_key(cfg: &AnonymizerConfig, shared_secret: Option<&str>) -> Self {
+        let master = if let Some(secret) = shared_secret.filter(|s| !s.is_empty()) {
+            blake3::derive_key("aegis-gw-ha-vault-master-v1", secret.as_bytes())
+        } else {
+            let mut rnd = [0u8; 32];
+            OsRng.fill_bytes(&mut rnd);
+            rnd
+        };
         Self {
             master_key: Zeroizing::new(master),
             sessions: DashMap::new(),
@@ -134,6 +145,86 @@ impl VaultStore {
             format_preserving_ips: cfg.format_preserving_ips,
             format_preserving_emails: cfg.format_preserving_emails,
         }
+    }
+
+    pub fn has_session(&self, session_id: &str) -> bool {
+        self.sessions.contains_key(session_id)
+    }
+
+    /// Exports a session's placeholder mapping as an authenticated `XChaCha20-Poly1305` ciphertext
+    /// blob (`[nonce(24) || ciphertext]`) safe for untrusted Redis/Valkey HA storage.
+    pub fn export_session_ciphertext(&self, session_id: &str) -> Result<Option<Vec<u8>>> {
+        let Some(mut session) = self.sessions.get_mut(session_id) else {
+            return Ok(None);
+        };
+        let pairs_zero = session.decrypted_pairs()?;
+        let pairs: Vec<(String, String)> = pairs_zero
+            .into_iter()
+            .map(|(k, v)| (k, (*v).clone()))
+            .collect();
+        let payload = serde_json::json!({
+            "counters": session.counters,
+            "pairs": pairs,
+        });
+        let raw = Zeroizing::new(serde_json::to_vec(&payload)?);
+
+        let cipher = XChaCha20Poly1305::new((&*session.session_key).into());
+        let mut nonce_bytes = [0u8; 24];
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let nonce = XNonce::from_slice(&nonce_bytes);
+        let ciphertext = cipher
+            .encrypt(nonce, raw.as_slice())
+            .map_err(|_| anyhow!("HA vault blob encryption failed"))?;
+
+        let mut blob = Vec::with_capacity(24 + ciphertext.len());
+        blob.extend_from_slice(&nonce_bytes);
+        blob.extend_from_slice(&ciphertext);
+        Ok(Some(blob))
+    }
+
+    /// Authenticates and decrypts an `XChaCha20-Poly1305` HA blob from Redis/Valkey,
+    /// merging all placeholders into local RAM while immediately zeroizing plaintext buffers.
+    pub fn import_session_ciphertext(&self, session_id: &str, blob: &[u8]) -> Result<usize> {
+        if blob.len() <= 24 {
+            return Err(anyhow!("HA vault blob too short"));
+        }
+        let mut session = self
+            .sessions
+            .entry(session_id.to_string())
+            .or_insert_with(|| SessionVault::new(&self.master_key, session_id));
+
+        let cipher = XChaCha20Poly1305::new((&*session.session_key).into());
+        let nonce = XNonce::from_slice(&blob[..24]);
+        let raw = Zeroizing::new(
+            cipher
+                .decrypt(nonce, &blob[24..])
+                .map_err(|_| anyhow!("HA vault blob authentication/decryption failed"))?,
+        );
+
+        #[derive(Deserialize)]
+        struct SessionBlob {
+            counters: BTreeMap<EntityKind, u32>,
+            pairs: Vec<(String, String)>,
+        }
+        let parsed: SessionBlob = serde_json::from_slice(&raw)?;
+        for (kind, count) in parsed.counters {
+            let entry = session.counters.entry(kind).or_insert(0);
+            if count > *entry {
+                *entry = count;
+            }
+        }
+        let mut imported = 0usize;
+        for (token, original) in parsed.pairs {
+            let h = session.key_hash(&original);
+            if !session.token_to_cipher.contains_key(&token) {
+                let enc = session.encrypt(&original)?;
+                session.hash_to_token.insert(h, token.clone());
+                session.token_to_cipher.insert(token, enc);
+                imported += 1;
+            }
+        }
+        session.last_access = Instant::now();
+        Ok(imported)
     }
 
     pub fn active_sessions(&self) -> usize {

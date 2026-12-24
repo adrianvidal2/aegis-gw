@@ -130,6 +130,9 @@ pub async fn handle_chat_completions(
     let mut anonymized_prompt_preview = String::new();
 
     if matches!(effective_mode, GatewayMode::Anonymize | GatewayMode::Hybrid) {
+        if let Some(ref ha) = state.ha_sync {
+            ha.pull_vault_if_missing(&state.vault, &session_id).await;
+        }
         match anonymize_messages_payload(
             &state,
             &session_id,
@@ -143,6 +146,10 @@ pub async fn handle_chat_completions(
                 vault_us = outcome.vault_us;
                 if !outcome.redactions.is_empty() {
                     modified_payload = true;
+                    if let Some(ref ha) = state.ha_sync {
+                        ha.push_vault(&state.vault, &session_id, state.config.anonymizer.vault_ttl_secs)
+                            .await;
+                    }
                 }
                 redaction_summaries = outcome.redactions;
                 detected_kinds = outcome.detected_kinds;
@@ -1426,6 +1433,7 @@ pub(crate) fn resolve_session_id(headers: &HeaderMap, identity: &ClientIdentity,
     if let Some(hdr) = headers
         .get("x-gw-session")
         .or_else(|| headers.get("x-aegis-session"))
+        .or_else(|| headers.get("x-session-id"))
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())

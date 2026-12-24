@@ -4,7 +4,7 @@
 
 Diseñado para proteger despliegues corporativos de LLMs y agentes **MCP** (OpenAI, Anthropic y motores locales como **Basalt** sobre NVIDIA Blackwell `sm_120`) consumiendo **`0 MiB de VRAM`**, **`< 1 ms` de overhead con caché BLAKE3** y **`~11.8 ms p50`** en inferencia neuronal **Selective-INT8** en CPU.
 
-> Especificación completa de arquitectura: [docs/DESIGN_V2.md](docs/DESIGN_V2.md) · Benchmarks internos: [docs/BENCHMARK_TIER1.md](docs/BENCHMARK_TIER1.md) · Auditoría ciega externa (`v5`): [docs/EXTERNAL_BENCHMARK_V5.json](docs/EXTERNAL_BENCHMARK_V5.json) · Paper IEEE: [English PDF](paper/aegis_gw_ieee.pdf) / [Español PDF](paper/aegis_gw_ieee_es.pdf)
+> Especificación de arquitectura: [docs/DESIGN_V2.md](docs/DESIGN_V2.md) · Guías de integración B2B (Claude Code, Cursor, OpenWebUI, Wazuh, K8s): [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) · Benchmarks: [docs/BENCHMARK_TIER1.md](docs/BENCHMARK_TIER1.md) · Auditoría externa (`v5`): [docs/EXTERNAL_BENCHMARK_V5.json](docs/EXTERNAL_BENCHMARK_V5.json) · Paper IEEE: [English PDF](paper/aegis_gw_ieee.pdf) / [Español PDF](paper/aegis_gw_ieee_es.pdf)
 
 ---
 
@@ -40,10 +40,13 @@ Telemetría en vivo (`tok/s`, TTFT, caché BLAKE3, atribución Linux `/proc`, po
   - **`aegis-vault`:** bóveda efímera RAM `XChaCha20-Poly1305` + `zeroize` + **SecretBroker Zero-Exposure** con *Canary Exfiltration Trap*.
   - **`aegis-policy`:** *Information Flow Control* (**Lethal Trifecta Breaker** determinista), anti *Unicode Tag / BiDi smuggling* y cola asíncrona **Human-in-the-Loop (HITL)** *fail-closed*.
   - **`aegis-mcp`:** cuarentena anti *Tool Poisoning*, pinning criptográfico `BLAKE3` anti *Rug-Pull* y *Cross-Server Shadowing*, bloqueo de `sampling/createMessage` inverso y *Argument Guard* (Path Traversal, archivos sensibles y SSRF).
-- **Plano de Control separado (`127.0.0.1:61890`):**
-  - **Consola Web `/_ui` (5 pestañas, sin CDN / *air-gapped*):** Resumen & Tráfico + Diff Lado a Lado, Cola HITL en vivo con cuenta atrás *fail-closed*, Firewall MCP & Latice IFC (cuarentena + desfijado), Playground unificado Tier-0 + Tier-1 ONNX y Verificador Criptográfico BLAKE3.
-  - **Audit Ledger inmutable con Hash-Chain BLAKE3** (`aegis-audit.jsonl`) verificable vía UI o `aegis-gw verify-audit`.
-  - **Perfil `production`:** *fail-closed* exigiendo `auth.require_auth = true` y `telemetry.inspect_local = false`.
+- **Plano de Control separado (`127.0.0.1:61890`) y Madurez Empresarial (Fase 5):**
+  - **RBAC Local + Atribución Inmutable BLAKE3 (`[admin_auth]`):** roles `admin`, `soc_analyst` y `auditor` con comparación de secretos en tiempo constante, modal de login local en `/_ui`, SSE autenticado por cabecera `fetch` y soporte `--admin-key` / `AEGIS_ADMIN_KEY` en `aegis-gw top`.
+  - **Transporte TLS 1.3 / mTLS nativo (`rustls`, cero OpenSSL):** cifrado extremo a extremo en Data Plane y Control Plane, extracción de `CN`/`SAN` X.509 (`AuthSource::MtlsCert`), sondas `/healthz` + `/readyz`, apagado ordenado drenando SSE (`SIGTERM`) y **recarga en caliente sin corte (`SIGHUP` / `POST /_admin/reload`)**.
+  - **Políticas y FinOps por Departamento (`[policy.teams.*]`) + SSO OIDC/JWT opcional (`[auth.oidc]`):** `force_mode`, `allowed_models`, `denied_tools`, `local_only_entities`, presupuestos diarios ilimitados o finitos (`/_admin/teams/usage` + Prometheus) y verificación opcional RS256/ES256 vía JWKS.
+  - **SIEM, Alertas en Tiempo Real y Cumplimiento DPO:** reenvío asíncrono **Splunk HEC / Wazuh Syslog CEF**, alertas **Webhook HMAC-SHA256 / Slack / MS Teams**, **rotación automática encadenada BLAKE3 multi-archivo** y exportación de **Informes DPO (RGPD / NIS2 / EU AI Act)** vía `/_admin/compliance/report` o `aegis-gw compliance-report`.
+  - **Alta Disponibilidad Multi-Réplica (`[ha]`) + Kubernetes Helm Chart:** sincronización Redis/Valkey cifrada en cliente con `XChaCha20-Poly1305` (cero PII en claro en Redis) y chart endurecido en [deploy/helm/aegis-gw](deploy/helm/aegis-gw/Chart.yaml) (`readOnlyRootFilesystem`, `HPA`, `PDB`, `NetworkPolicy`).
+  - **Perfil `production`:** *fail-closed* exigiendo `auth.require_auth = true`, `admin_auth.require_auth = true` (con rol `admin`) y `telemetry.inspect_local = false`.
 
 ---
 
@@ -85,7 +88,7 @@ Resultados medidos en `--release` con **`Aegis-Encoder-v5-distilled`** (`307M �
 
 ### Opción 2 — CLI directa
 ```bash
-# 1. Validar tests completos del workspace (51/51) y compilar
+# 1. Validar tests completos del workspace (61/61) y compilar
 cargo test --workspace
 cargo build --release --bin aegis-gw
 
@@ -99,7 +102,9 @@ cargo build --release --bin aegis-gw
 # 4. Envolver cualquier servidor MCP STDIO detrás del Firewall Cognitivo
 ./target/release/aegis-gw mcp-wrap --server github -c config/aegis-gw.example.toml -- npx -y @modelcontextprotocol/server-github
 
-# 5. Ejecutar benchmark reproducible y verificar cadena de auditoría BLAKE3
+# 5. Benchmark reproducible, auditoría multi-archivo BLAKE3, informe DPO y verificación de modelo
 ./target/release/aegis-gw eval -c aegis-gw.toml --markdown-out docs/BENCHMARK_TIER1.md
 ./target/release/aegis-gw verify-audit aegis-audit.jsonl
+./target/release/aegis-gw compliance-report --audit aegis-audit.jsonl --markdown-out informe-dpo.md
+./target/release/aegis-gw model verify --dir models/aegis-encoder-v5
 ```

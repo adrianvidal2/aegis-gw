@@ -1,0 +1,14 @@
+apiVersion: v2
+name: aegis-gw
+description: Sovereign AI Control Plane, Reversible Anonymizer, Cognitive MCP Firewall & Zero-VRAM ONNX Tier-1 Engine
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - ai-security
+  - mcp-firewall
+  - pii-anonymizer
+  - gdpr
+  - llm-gateway
+  - zero-vram
+home: https://github.com/adrianvidal2/aegis-gw

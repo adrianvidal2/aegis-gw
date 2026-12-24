@@ -1,0 +1,52 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/adrianvidal2/aegis-gw
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  dataPort: 8090
+  adminPort: 61890
+
+resources:
+  requests:
+    cpu: "500m"
+    memory: "512Mi"
+  limits:
+    cpu: "3000m"
+    memory: "1Gi"
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 8
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  # Namespace selector allowed to reach the isolated Control Plane (:61890)
+  adminAllowedNamespaceLabel: "aegis-soc"
+
+# Existing Kubernetes Secret containing:
+# AEGIS_CLIENT_API_KEY, AEGIS_ADMIN_KEY, AEGIS_SOC_KEY, AEGIS_AUDITOR_KEY, AEGIS_VAULT_MASTER_KEY
+existingSecretName: "aegis-gw-secrets"
+
+# Optional PVC mounting /app/models (containing models/aegis-encoder-v5)
+modelsPvc:
+  enabled: false
+  claimName: "aegis-models-pvc"
+
+config:
+  dataBind: "0.0.0.0:8090"
+  adminBind: "0.0.0.0:61890"
+  defaultMode: "hybrid"
+  upstreamUrl: "http://sovereign-llm.llm.svc.cluster.local:8080"
+  redisHa:
+    enabled: true
+    addr: "redis-master.aegis.svc.cluster.local:6379"

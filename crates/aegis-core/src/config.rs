@@ -55,6 +55,8 @@ pub struct AegisConfig {
     pub admin_auth: AdminAuthConfig,
     #[serde(default)]
     pub alerts: AlertsConfig,
+    #[serde(default)]
+    pub ha: HaConfig,
 }
 
 /// Tier-1 local neural semantic detector configuration (ONNX INT8 via `ort`, 0 MiB VRAM by default).
@@ -601,6 +603,85 @@ pub enum AlertSinkKind {
     Teams,
 }
 
+/// Optional High-Availability multi-replica state backend (Redis / Valkey with
+/// client-side XChaCha20-Poly1305 encryption so Redis NEVER sees plaintext PII).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HaConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Redis/Valkey TCP address (`host:port`, e.g. `127.0.0.1:6379` or `redis.aegis.svc:6379`).
+    #[serde(default)]
+    pub redis_addr: String,
+    #[serde(default)]
+    pub redis_password: Option<String>,
+    #[serde(default)]
+    pub redis_password_env: Option<String>,
+    /// Shared cluster master secret used to derive per-session XChaCha20-Poly1305 keys (prefer `master_key_env`).
+    #[serde(default)]
+    pub master_key: Option<String>,
+    #[serde(default)]
+    pub master_key_env: Option<String>,
+    #[serde(default = "default_ha_prefix")]
+    pub key_prefix: String,
+    #[serde(default = "default_ha_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_ha_prefix() -> String {
+    "aegis:v1".to_string()
+}
+
+fn default_ha_timeout_ms() -> u64 {
+    250
+}
+
+impl Default for HaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            redis_addr: String::new(),
+            redis_password: None,
+            redis_password_env: None,
+            master_key: None,
+            master_key_env: None,
+            key_prefix: default_ha_prefix(),
+            timeout_ms: default_ha_timeout_ms(),
+        }
+    }
+}
+
+impl HaConfig {
+    pub fn resolved_password(&self) -> Option<String> {
+        if let Some(ref p) = self.redis_password
+            && !p.is_empty()
+        {
+            return Some(p.clone());
+        }
+        if let Some(ref env_name) = self.redis_password_env
+            && let Ok(val) = std::env::var(env_name)
+            && !val.is_empty()
+        {
+            return Some(val);
+        }
+        None
+    }
+
+    pub fn resolved_master_key(&self) -> Option<String> {
+        if let Some(ref k) = self.master_key
+            && !k.is_empty()
+        {
+            return Some(k.clone());
+        }
+        if let Some(ref env_name) = self.master_key_env
+            && let Ok(val) = std::env::var(env_name)
+            && !val.is_empty()
+        {
+            return Some(val);
+        }
+        None
+    }
+}
+
 /// Real-time SOC alerting configuration (HMAC-SHA256 webhooks, Slack Block Kit, MS Teams).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AlertsConfig {
@@ -1042,6 +1123,7 @@ impl Default for AegisConfig {
             auth: AuthConfig::default(),
             admin_auth: AdminAuthConfig::default(),
             alerts: AlertsConfig::default(),
+            ha: HaConfig::default(),
         }
     }
 }
@@ -1161,6 +1243,22 @@ impl AegisConfig {
                         sink.name
                     );
                 }
+            }
+        }
+        if self.ha.enabled {
+            if self.ha.redis_addr.trim().is_empty() {
+                bail!("ha.enabled = true requires a non-empty redis_addr (host:port)");
+            }
+            if self.ha.master_key.as_deref().is_none_or(|s| s.is_empty())
+                && self
+                    .ha
+                    .master_key_env
+                    .as_deref()
+                    .is_none_or(|s| s.is_empty())
+            {
+                bail!(
+                    "ha.enabled = true requires ha.master_key or ha.master_key_env for client-side XChaCha20-Poly1305 encryption"
+                );
             }
         }
         Ok(())

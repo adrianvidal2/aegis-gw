@@ -147,6 +147,37 @@ enum Commands {
         #[arg(long)]
         markdown_out: Option<PathBuf>,
     },
+
+    /// Download or cryptographically verify Tier-1 ONNX model bundles (SHA-256)
+    Model {
+        #[command(subcommand)]
+        action: ModelCommands,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ModelCommands {
+    /// Download a model artifact and verify its exact SHA-256 digest before installing (fail-closed)
+    Pull {
+        /// Direct HTTPS URL of the model file (.onnx / tokenizer.json / aegis_model_meta.json)
+        #[arg(long)]
+        url: String,
+
+        /// Expected lowercase hex SHA-256 digest
+        #[arg(long)]
+        sha256: String,
+
+        /// Destination file path
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+
+    /// Compute and verify SHA-256 digests of all files inside a Tier-1 model bundle directory
+    Verify {
+        /// Path to model bundle directory (e.g. models/aegis-encoder-v5)
+        #[arg(short, long, default_value = "models/aegis-encoder-v5")]
+        dir: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -359,6 +390,15 @@ fn main() -> Result<()> {
                 .build()?;
             rt.block_on(aegis_tui::run_tui(admin_url, refresh_ms, admin_key))
         }
+        Commands::Model { action } => match action {
+            ModelCommands::Pull { url, sha256, out } => {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                rt.block_on(run_model_pull(&url, &sha256, &out))
+            }
+            ModelCommands::Verify { dir } => run_model_verify(&dir),
+        },
         Commands::Bench {
             target,
             direct,
@@ -546,4 +586,125 @@ fn print_bench_summary(label: &str, (results, wall): &(Vec<BenchResult>, Duratio
         total_comp,
         total_think
     );
+}
+
+fn sha256_file_hex(path: &std::path::Path) -> Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("failed to open {} for SHA-256", path.display()))?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n]);
+    }
+    let digest = ctx.finish();
+    Ok(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+async fn run_model_pull(url: &str, expected_sha256: &str, out: &std::path::Path) -> Result<()> {
+    use std::io::Write;
+    let expected = expected_sha256.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        anyhow::bail!("--sha256 must be a 64-character hex SHA-256 digest");
+    }
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        anyhow::bail!("--url must start with https:// or http://");
+    }
+    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let part_path = out.with_extension("part");
+    println!("Downloading {url} -> {} ...", out.display());
+    let resp = reqwest::get(url)
+        .await
+        .with_context(|| format!("failed downloading {url}"))?
+        .error_for_status()
+        .with_context(|| format!("HTTP error downloading {url}"))?;
+
+    let mut file = std::fs::File::create(&part_path)?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut stream = resp.bytes_stream();
+    let mut total_bytes = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk?;
+        ctx.update(&bytes);
+        file.write_all(&bytes)?;
+        total_bytes += bytes.len() as u64;
+    }
+    file.flush()?;
+    drop(file);
+
+    let actual: String = ctx
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if actual != expected {
+        let _ = std::fs::remove_file(&part_path);
+        anyhow::bail!(
+            "SHA-256 MISMATCH (fail-closed, deleted partial file): expected={expected}, actual={actual}"
+        );
+    }
+
+    std::fs::rename(&part_path, out)?;
+    println!(
+        "MODEL PULL OK: {} ({:.2} MiB) | sha256={actual}",
+        out.display(),
+        total_bytes as f64 / (1024.0 * 1024.0)
+    );
+    Ok(())
+}
+
+fn run_model_verify(dir: &std::path::Path) -> Result<()> {
+    if !dir.is_dir() {
+        anyhow::bail!("model directory does not exist: {}", dir.display());
+    }
+    let required = [
+        "aegis-encoder-v1-int8.onnx",
+        "tokenizer.json",
+        "aegis_model_meta.json",
+    ];
+    println!("Verifying Tier-1 ONNX model bundle: {}", dir.display());
+    for fname in required {
+        let p = dir.join(fname);
+        if !p.exists() {
+            anyhow::bail!("missing required bundle file: {}", p.display());
+        }
+        let size = std::fs::metadata(&p)?.len();
+        let sha = sha256_file_hex(&p)?;
+        println!(
+            "  OK  {sha}  {:>8.2} MiB  {fname}",
+            size as f64 / (1024.0 * 1024.0)
+        );
+    }
+
+    let sums_path = dir.join("SHA256SUMS");
+    if sums_path.exists() {
+        let raw = std::fs::read_to_string(&sums_path)?;
+        for (idx, line) in raw.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let mut parts = trimmed.split_whitespace();
+            let Some(exp) = parts.next() else { continue };
+            let Some(fname) = parts.next() else { continue };
+            let target = dir.join(fname);
+            let actual = sha256_file_hex(&target)?;
+            if !actual.eq_ignore_ascii_case(exp) {
+                anyhow::bail!(
+                    "SHA256SUMS mismatch at line {} for {fname}: expected={exp}, actual={actual}",
+                    idx + 1
+                );
+            }
+        }
+        println!("  OK  SHA256SUMS manifest verified.");
+    }
+    Ok(())
 }

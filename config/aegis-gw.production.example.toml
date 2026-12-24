@@ -110,6 +110,15 @@ max_tool_description_bytes = 4096
 anonymize_tool_responses = true
 pins_file = "/var/lib/aegis-gw/mcp-pins.json"
 
+# Alta disponibilidad multi-réplica (Redis/Valkey con cifrado en cliente XChaCha20-Poly1305)
+# [ha]
+# enabled = true
+# redis_addr = "redis-master.aegis.svc.cluster.local:6379"
+# redis_password_env = "AEGIS_REDIS_PASSWORD"
+# master_key_env = "AEGIS_VAULT_MASTER_KEY"
+# key_prefix = "aegis:v1"
+# timeout_ms = 250
+
 [upstreams.sovereign-local]
 base_url = "http://127.0.0.1:8080"
 max_in_flight = 2

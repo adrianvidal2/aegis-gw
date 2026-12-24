@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-aegis-gw
+  labels:
+    app.kubernetes.io/name: aegis-gw
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aegis-gw
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: aegis-gw
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      terminationGracePeriodSeconds: 35
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: aegis-gw
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve", "--config", "/etc/aegis-gw/aegis-gw.toml"]
+          ports:
+            - name: data
+              containerPort: 8090
+            - name: admin
+              containerPort: 61890
+          envFrom:
+            - secretRef:
+                name: {{ .Values.existingSecretName }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: data
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: data
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/aegis-gw
+              readOnly: true
+            - name: audit-logs
+              mountPath: /var/log/aegis-gw
+            - name: state-dir
+              mountPath: /var/lib/aegis-gw
+            {{- if .Values.modelsPvc.enabled }}
+            - name: models
+              mountPath: /app/models
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-aegis-gw-config
+        - name: audit-logs
+          emptyDir: {}
+        - name: state-dir
+          emptyDir: {}
+        {{- if .Values.modelsPvc.enabled }}
+        - name: models
+          persistentVolumeClaim:
+            claimName: {{ .Values.modelsPvc.claimName }}
+        {{- end }}

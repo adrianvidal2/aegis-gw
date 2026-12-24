@@ -1,0 +1,82 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-aegis-gw-config
+data:
+  aegis-gw.toml: |
+    [server]
+    profile = "production"
+    data_bind = "{{ .Values.config.dataBind }}"
+    admin_bind = "{{ .Values.config.adminBind }}"
+    worker_threads = 2
+    resolve_local_peer = false
+    shutdown_grace_secs = 30
+
+    [telemetry]
+    audit_jsonl_path = "/var/log/aegis-gw/aegis-audit.jsonl"
+    audit_hash_chain = true
+    audit_max_bytes = 52428800
+    inspect_local = false
+    inspect_trace_capacity = 0
+
+    [routing]
+    default_upstream = "sovereign-local"
+    default_mode = "{{ .Values.config.defaultMode }}"
+    local_upstream = "sovereign-local"
+    local_only_entities = ["secret_key", "private_ip", "health_data"]
+
+    [semantic]
+    enabled = {{ .Values.modelsPvc.enabled }}
+    model_path = "/app/models/aegis-encoder-v5/aegis-encoder-v1-int8.onnx"
+    tokenizer_path = "/app/models/aegis-encoder-v5/tokenizer.json"
+    meta_path = "/app/models/aegis-encoder-v5/aegis_model_meta.json"
+    intra_op_threads = 3
+    fail_closed_on_error = true
+
+    [policy]
+    profile = "strict_eu"
+    enforce_lethal_trifecta = true
+    trifecta_action = "require_hitl"
+    hitl_timeout_secs = 120
+
+    [mcp]
+    enabled = true
+    pin_tools_on_first_seen = true
+    reject_on_pin_mismatch = true
+    reject_unpinned_calls = true
+    block_server_sampling = true
+    block_ssrf_and_traversal = true
+    pins_file = "/var/lib/aegis-gw/mcp-pins.json"
+
+    [ha]
+    enabled = {{ .Values.config.redisHa.enabled }}
+    redis_addr = "{{ .Values.config.redisHa.addr }}"
+    master_key_env = "AEGIS_VAULT_MASTER_KEY"
+
+    [upstreams.sovereign-local]
+    base_url = "{{ .Values.config.upstreamUrl }}"
+    max_in_flight = 8
+    max_queue_depth = 64
+    models = ["qwen4"]
+
+    [auth]
+    require_auth = true
+    [[auth.keys]]
+    key_env = "AEGIS_CLIENT_API_KEY"
+    user = "k8s-app"
+    role = "service"
+
+    [admin_auth]
+    require_auth = true
+    [[admin_auth.keys]]
+    key_env = "AEGIS_ADMIN_KEY"
+    user = "secops-admin"
+    role = "admin"
+    [[admin_auth.keys]]
+    key_env = "AEGIS_SOC_KEY"
+    user = "soc-analyst"
+    role = "soc_analyst"
+    [[admin_auth.keys]]
+    key_env = "AEGIS_AUDITOR_KEY"
+    user = "dpo-auditor"
+    role = "auditor"
