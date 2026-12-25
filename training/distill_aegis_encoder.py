@@ -50,9 +50,11 @@ def kl_distill_loss(student_logits: torch.Tensor, teacher_logits: torch.Tensor, 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--teacher-ckpt", type=Path, required=True)
+    parser.add_argument("--student-init-ckpt", type=Path, default=None, help="Optional warm-start student checkpoint dir")
     parser.add_argument("--student-backbone", choices=list(BACKBONES.keys()), default="mmbert")
     parser.add_argument("--train-file", type=Path, required=True)
     parser.add_argument("--val-file", type=Path, required=True)
+    parser.add_argument("--cal-file", type=Path, default=None, help="Disjoint calibration JSONL for post-distillation Temperature Scaling")
     parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/mmbert-v5-distilled"))
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=20)
@@ -65,6 +67,7 @@ def main() -> None:
     parser.add_argument("--weight-decay", type=float, default=0.02)
     parser.add_argument("--mcp-loss-weight", type=float, default=1.8)
     parser.add_argument("--model-tag", type=str, default="v5-distilled")
+    parser.add_argument("--supports-pairwise", action="store_true")
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -98,6 +101,11 @@ def main() -> None:
     val_loader = DataLoader(val_ds, batch_size=args.batch_size * 2, shuffle=False, num_workers=4, pin_memory=True)
 
     student = AegisMultiTaskEncoder(student_backbone, dropout=args.dropout).to(device)
+    if args.student_init_ckpt is not None:
+        init_pt = args.student_init_ckpt / "model.pt"
+        init_state = torch.load(init_pt, map_location="cpu", weights_only=True)
+        student.load_state_dict(init_state["state_dict"])
+        print(f"Warm-started student weights from {init_pt}")
     if hasattr(student.encoder, "gradient_checkpointing_enable"):
         student.encoder.gradient_checkpointing_enable()
 
@@ -119,7 +127,7 @@ def main() -> None:
     scheduler = get_cosine_schedule_with_warmup(optimizer, int(total_steps * 0.10), total_steps)
 
     ner_weights = torch.tensor(
-        [0.85, 1.15, 1.15, 1.15, 1.15, 1.15, 1.15, 1.45, 1.45, 1.15, 1.15],
+        [0.85, 1.15, 1.15, 1.15, 1.15, 1.30, 1.30, 1.45, 1.45, 1.15, 1.15],
         device=device,
     )
     ner_ce = nn.CrossEntropyLoss(weight=ner_weights, ignore_index=-100, label_smoothing=args.label_smoothing)
@@ -193,13 +201,35 @@ def main() -> None:
             best_metrics = val_m
             torch.save({"backbone": student_backbone, "state_dict": student.state_dict()}, args.output_dir / "model.pt")
 
-    inj_logits_best = best_metrics.pop("_inj_logits", np.array([]))
-    inj_labels_best = best_metrics.pop("_inj_labels", np.array([]))
-    pois_logits_best = best_metrics.pop("_pois_logits", np.array([]))
-    pois_labels_best = best_metrics.pop("_pois_labels", np.array([]))
+    if args.cal_file and args.cal_file.exists():
+        best_ckpt = torch.load(args.output_dir / "model.pt", map_location="cpu", weights_only=True)
+        student.load_state_dict(best_ckpt["state_dict"])
+        cal_rows = load_jsonl(args.cal_file)
+        cal_loader = DataLoader(
+            MultiTaskDataset(cal_rows, tokenizer, max_len=args.max_len),
+            batch_size=args.batch_size * 2,
+            shuffle=False,
+            num_workers=4,
+            pin_memory=True,
+        )
+        cal_m = evaluate(student, cal_loader, device, use_bf16)
+        inj_logits_best = cal_m.pop("_inj_logits", np.array([]))
+        inj_labels_best = cal_m.pop("_inj_labels", np.array([]))
+        pois_logits_best = cal_m.pop("_pois_logits", np.array([]))
+        pois_labels_best = cal_m.pop("_pois_labels", np.array([]))
+        best_metrics.pop("_inj_logits", None)
+        best_metrics.pop("_inj_labels", None)
+        best_metrics.pop("_pois_logits", None)
+        best_metrics.pop("_pois_labels", None)
+        best_metrics["cal_samples"] = len(cal_rows)
+    else:
+        inj_logits_best = best_metrics.pop("_inj_logits", np.array([]))
+        inj_labels_best = best_metrics.pop("_inj_labels", np.array([]))
+        pois_logits_best = best_metrics.pop("_pois_logits", np.array([]))
+        pois_labels_best = best_metrics.pop("_pois_labels", np.array([]))
 
-    inj_temp = fit_temperature(inj_logits_best, inj_labels_best)
-    pois_temp = fit_temperature(pois_logits_best, pois_labels_best)
+    inj_temp = fit_temperature(inj_logits_best, inj_labels_best, t_min=1.0, t_max=3.0)
+    pois_temp = fit_temperature(pois_logits_best, pois_labels_best, t_min=1.0, t_max=3.0)
     best_metrics["xpia_ece_raw"] = compute_ece(softmax_pos(inj_logits_best, 1.0), inj_labels_best) if len(inj_logits_best) else 0.0
     best_metrics["xpia_ece_cal"] = compute_ece(softmax_pos(inj_logits_best, inj_temp), inj_labels_best) if len(inj_logits_best) else 0.0
     best_metrics["mcp_ece_raw"] = compute_ece(softmax_pos(pois_logits_best, 1.0), pois_labels_best) if len(pois_logits_best) else 0.0
@@ -213,6 +243,7 @@ def main() -> None:
         "stride_chars": 1250,
         "injection_temperature": round(inj_temp, 4),
         "tool_poisoning_temperature": round(pois_temp, 4),
+        "supports_pairwise": bool(args.supports_pairwise),
         "ner_labels": NER_LABELS,
     }
     (args.output_dir / "aegis_model_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")

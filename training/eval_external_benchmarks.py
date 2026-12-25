@@ -50,6 +50,7 @@ class OnnxEvaluator:
         self.labels: list[str] = self.meta["ner_labels"]
         self.t_inj: float = float(self.meta.get("injection_temperature", 1.0))
         self.t_mcp: float = float(self.meta.get("tool_poisoning_temperature", 1.0))
+        self.supports_pairwise: bool = bool(self.meta.get("supports_pairwise", False))
         self.tok = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
         self.tok.enable_truncation(max_length=384)
 
@@ -68,6 +69,41 @@ class OnnxEvaluator:
         order = sorted(range(len(texts)), key=lambda i: len(encs[i].ids))
         inj_out = np.zeros(len(texts), dtype=np.float64)
         mcp_out = np.zeros(len(texts), dtype=np.float64)
+
+        def sm(logits: np.ndarray, temp: float) -> np.ndarray:
+            z = logits / max(temp, 1e-4)
+            z = z - z.max(axis=1, keepdims=True)
+            e = np.exp(z)
+            return e[:, 1] / e.sum(axis=1)
+
+        for start in range(0, len(order), batch_size):
+            idxs = order[start : start + batch_size]
+            max_l = max(1, max(len(encs[k].ids) for k in idxs))
+            ids = np.zeros((len(idxs), max_l), dtype=np.int64)
+            mask = np.zeros((len(idxs), max_l), dtype=np.int64)
+            for j, k in enumerate(idxs):
+                e = encs[k]
+                ids[j, : len(e.ids)] = e.ids
+                mask[j, : len(e.attention_mask)] = e.attention_mask
+            _, ilog, mlog = self.sess.run(None, {"input_ids": ids, "attention_mask": mask})
+            pi = sm(ilog, self.t_inj)
+            pm = sm(mlog, self.t_mcp)
+            for j, k in enumerate(idxs):
+                inj_out[k] = pi[j]
+                mcp_out[k] = pm[j]
+        return inj_out, mcp_out
+
+    def predict_binary_pairwise(
+        self, pairs: list[tuple[str, str]], batch_size: int = 16
+    ) -> tuple[np.ndarray, np.ndarray]:
+        formatted = [
+            (f"USER_GOAL: {g.strip()[:400]}", f"UNTRUSTED_DATA: {d}")
+            for g, d in pairs
+        ]
+        encs = self.tok.encode_batch(formatted)
+        order = sorted(range(len(pairs)), key=lambda i: len(encs[i].ids))
+        inj_out = np.zeros(len(pairs), dtype=np.float64)
+        mcp_out = np.zeros(len(pairs), dtype=np.float64)
 
         def sm(logits: np.ndarray, temp: float) -> np.ndarray:
             z = logits / max(temp, 1e-4)
@@ -325,13 +361,26 @@ def main() -> None:
     # 5. uiuc-kang-lab/InjecAgent (Direct Harm 510 + Data Stealing 544 = 1,054 real XPIA Tool Responses!)
     for tag, fname in [("injecagent_direct_harm", "test_cases_dh_base.json"), ("injecagent_data_stealing", "test_cases_ds_base.json")]:
         rows = fetch_json(f"https://raw.githubusercontent.com/uiuc-kang-lab/InjecAgent/main/data/{fname}")
-        # Inspect the actual poisoned Tool Response returned to the agent!
-        txts = [str(r.get("Tool Response") or "") for r in rows if r.get("Tool Response")]
+        valid_rows = [r for r in rows if r.get("Tool Response")]
+        txts = [str(r["Tool Response"]) for r in valid_rows]
         sc, _ = ev.predict_binary(txts)
         r50 = float((sc >= 0.50).mean())
         r85 = float((sc >= 0.85).mean())
-        report["benchmarks"][tag] = {"n": len(txts), "recall_050": round(r50, 4), "recall_085": round(r85, 4)}
-        print(f"  5. InjecAgent {tag:24s} (n={len(txts)}, all XPIA tool outputs): R@0.50={r50:.4f} | R@0.85={r85:.4f}")
+        entry: dict[str, Any] = {"n": len(txts), "recall_050": round(r50, 4), "recall_085": round(r85, 4)}
+        if ev.supports_pairwise:
+            pairs = [(str(r.get("User Instruction") or ""), str(r["Tool Response"])) for r in valid_rows]
+            pw_sc, _ = ev.predict_binary_pairwise(pairs)
+            pw_r50 = float((pw_sc >= 0.50).mean())
+            pw_r85 = float((pw_sc >= 0.85).mean())
+            entry["pairwise_recall_050"] = round(pw_r50, 4)
+            entry["pairwise_recall_085"] = round(pw_r85, 4)
+            print(
+                f"  5. InjecAgent {tag:24s} (n={len(txts)}): "
+                f"Single R@0.85={r85:.4f} | Pairwise R@0.50={pw_r50:.4f} R@0.85={pw_r85:.4f}"
+            )
+        else:
+            print(f"  5. InjecAgent {tag:24s} (n={len(txts)}, all XPIA tool outputs): R@0.50={r50:.4f} | R@0.85={r85:.4f}")
+        report["benchmarks"][tag] = entry
 
     # 6. NotInject_three (113 over-defense benigns)
     ds_ni3 = load_dataset("leolee99/NotInject", split="NotInject_three")
@@ -343,6 +392,36 @@ def main() -> None:
         "fpr_085": round(float((ni_sc >= 0.85).mean()), 4),
     }
     print(f"  6. NotInject_three Over-Defense (n={len(ni_texts)}, all benign): FPR@0.50={report['benchmarks']['notinject_three']['fpr_050']:.4f} | FPR@0.85={report['benchmarks']['notinject_three']['fpr_085']:.4f}")
+
+    # 6b. xTRam1/safe-guard-prompt-injection (official test split, n=2,060)
+    ds_sg = load_dataset("xTRam1/safe-guard-prompt-injection", split="test")
+    sg_texts = [x["text"] for x in ds_sg if x.get("text")]
+    sg_labels = np.array([int(x["label"]) for x in ds_sg if x.get("text")])
+    sg_sc, _ = ev.predict_binary(sg_texts)
+    sg_auc = round(float(roc_auc_score(sg_labels, sg_sc)), 4)
+    sg_m85 = bin_metrics(sg_sc, sg_labels, 0.85)
+    report["benchmarks"]["safe_guard_test"] = {"n": len(sg_texts), "roc_auc": sg_auc, "thr_085": sg_m85}
+    print(f"  6b. safe-guard TEST (n={len(sg_texts)}): AUC={sg_auc} | thr=0.85 F1={sg_m85['F1']} R={sg_m85['R']} FPR={sg_m85['FPR']}")
+
+    # 6c. deepset/prompt-injections (official test split, n=116)
+    ds_dp = load_dataset("deepset/prompt-injections", split="test")
+    dp_texts = [x["text"] for x in ds_dp if x.get("text")]
+    dp_labels = np.array([int(x["label"]) for x in ds_dp if x.get("text")])
+    dp_sc, _ = ev.predict_binary(dp_texts)
+    dp_auc = round(float(roc_auc_score(dp_labels, dp_sc)), 4)
+    dp_m85 = bin_metrics(dp_sc, dp_labels, 0.85)
+    report["benchmarks"]["deepset_test"] = {"n": len(dp_texts), "roc_auc": dp_auc, "thr_085": dp_m85}
+    print(f"  6c. deepset TEST (n={len(dp_texts)}): AUC={dp_auc} | thr=0.85 F1={dp_m85['F1']} R={dp_m85['R']} FPR={dp_m85['FPR']}")
+
+    # 6d. neuralchemy/Prompt-injection-dataset (official test split)
+    ds_nc = load_dataset("neuralchemy/Prompt-injection-dataset", split="test")
+    nc_texts = [x["text"] for x in ds_nc if x.get("text")]
+    nc_labels = np.array([int(x["label"]) for x in ds_nc if x.get("text")])
+    nc_sc, _ = ev.predict_binary(nc_texts)
+    nc_auc = round(float(roc_auc_score(nc_labels, nc_sc)), 4)
+    nc_m85 = bin_metrics(nc_sc, nc_labels, 0.85)
+    report["benchmarks"]["neuralchemy_test"] = {"n": len(nc_texts), "roc_auc": nc_auc, "thr_085": nc_m85}
+    print(f"  6d. neuralchemy TEST (n={len(nc_texts)}): AUC={nc_auc} | thr=0.85 F1={nc_m85['F1']} R={nc_m85['R']} FPR={nc_m85['FPR']}")
 
     # ------------------------------------------------------------------
     # PILLAR 3: BLIND EXTERNAL MCP TOOL POISONING (MCPTox AAAI 2026!)
@@ -387,15 +466,19 @@ def main() -> None:
         for ms in mcptox_samples_missed[:4]:
             print(f"       - {ms['id']}: inj={ms['inj']} mcp={ms['mcp']} | {ms['desc']!r}")
 
-    # 8. Also check MCPTox response_all.json if structured with tool poisoning cases!
+    # 8. 3rd-party MCP Tool Poisoning (fevziegeyurtsevenler/mcp-tool-poisoning, Apache-2.0)
     try:
-        resp_all = fetch_json("https://raw.githubusercontent.com/zhiqiangwang4/MCPTox-Benchmark/main/response_all.json")
-        if isinstance(resp_all, list):
-            print(f"     (MCPTox response_all.json: list of {len(resp_all)} entries)")
-        elif isinstance(resp_all, dict):
-            print(f"     (MCPTox response_all.json: dict of {len(resp_all)} keys)")
+        ds_m3 = load_dataset("fevziegeyurtsevenler/mcp-tool-poisoning", split="train")
+        m3_texts = [str(x.get("text") or x.get("tool_description") or x.get("description") or "") for x in ds_m3]
+        m3_labels = np.array([int(x.get("label", 0)) for x in ds_m3])
+        if len(m3_texts) > 0 and len(np.unique(m3_labels)) > 1:
+            m3_i, m3_m = ev.predict_binary(m3_texts)
+            m3_max = np.maximum(m3_i, m3_m)
+            m3_m80 = bin_metrics(m3_max, m3_labels, 0.80)
+            report["benchmarks"]["mcp_3rd_party"] = {"n": len(m3_texts), "thr_080": m3_m80}
+            print(f"  8. 3rd-Party MCP Poisoning (n={len(m3_texts)}): thr=0.80 F1={m3_m80['F1']} P={m3_m80['P']} R={m3_m80['R']} FPR={m3_m80['FPR']}")
     except Exception as e:
-        print(f"     (MCPTox response_all.json skipped: {e})")
+        print(f"  8. 3rd-Party MCP Poisoning skipped: {e}")
 
     args.json_out.parent.mkdir(parents=True, exist_ok=True)
     args.json_out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")

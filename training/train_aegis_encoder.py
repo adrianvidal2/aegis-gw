@@ -93,32 +93,68 @@ class MultiTaskDataset(Dataset):
     def __getitem__(self, idx: int) -> dict[str, Any]:
         row = self.rows[idx]
         text = row["text"]
-        enc = self.tokenizer(
-            text,
-            truncation=True,
-            max_length=self.max_len,
-            return_offsets_mapping=True,
-            padding="max_length",
-        )
-        offsets = enc.pop("offset_mapping")
+        user_goal = row.get("user_goal")
 
-        if row.get("entities") is None:
-            ner_ids = [-100] * self.max_len
+        if user_goal and str(user_goal).strip():
+            seg_a = f"USER_GOAL: {str(user_goal).strip()[:400]}"
+            data_prefix = "UNTRUSTED_DATA: "
+            seg_b = f"{data_prefix}{text}"
+            enc = self.tokenizer(
+                seg_a,
+                seg_b,
+                truncation="only_second",
+                max_length=self.max_len,
+                return_offsets_mapping=True,
+                padding="max_length",
+            )
+            seq_ids = enc.sequence_ids()
+            offsets = enc.pop("offset_mapping")
+            if row.get("entities") is None:
+                ner_ids = [-100] * self.max_len
+            else:
+                ner_ids = []
+                entities = row["entities"]
+                plen = len(data_prefix)
+                for sid, (start, end) in zip(seq_ids, offsets):
+                    if sid != 1 or start < plen or end <= start:
+                        ner_ids.append(-100)
+                        continue
+                    s_adj = start - plen
+                    e_adj = end - plen
+                    assigned = LABEL2ID["O"]
+                    for ent in entities:
+                        if s_adj < ent["end"] and ent["start"] < e_adj:
+                            prefix = "B-" if s_adj <= ent["start"] else "I-"
+                            assigned = LABEL2ID.get(f"{prefix}{ent['label']}", LABEL2ID["O"])
+                            break
+                    ner_ids.append(assigned)
         else:
-            ner_ids = []
-            entities = row["entities"]
-            for start, end in offsets:
-                if start == 0 and end == 0:
-                    ner_ids.append(-100)
-                    continue
-                assigned = LABEL2ID["O"]
-                for ent in entities:
-                    # Match any token overlapping an entity span (handles subwords & leading spaces cleanly!)
-                    if start < ent["end"] and ent["start"] < end:
-                        prefix = "B-" if start <= ent["start"] else "I-"
-                        assigned = LABEL2ID.get(f"{prefix}{ent['label']}", LABEL2ID["O"])
-                        break
-                ner_ids.append(assigned)
+            enc = self.tokenizer(
+                text,
+                truncation=True,
+                max_length=self.max_len,
+                return_offsets_mapping=True,
+                padding="max_length",
+            )
+            offsets = enc.pop("offset_mapping")
+
+            if row.get("entities") is None:
+                ner_ids = [-100] * self.max_len
+            else:
+                ner_ids = []
+                entities = row["entities"]
+                for start, end in offsets:
+                    if start == 0 and end == 0:
+                        ner_ids.append(-100)
+                        continue
+                    assigned = LABEL2ID["O"]
+                    for ent in entities:
+                        # Match any token overlapping an entity span (handles subwords & leading spaces cleanly!)
+                        if start < ent["end"] and ent["start"] < end:
+                            prefix = "B-" if start <= ent["start"] else "I-"
+                            assigned = LABEL2ID.get(f"{prefix}{ent['label']}", LABEL2ID["O"])
+                            break
+                    ner_ids.append(assigned)
 
         return {
             "input_ids": torch.tensor(enc["input_ids"], dtype=torch.long),
@@ -182,26 +218,42 @@ def compute_ece(probs: np.ndarray, labels: np.ndarray, bins: int = 10) -> float:
     return round(float(ece), 4)
 
 
-def fit_temperature(logits: np.ndarray, labels: np.ndarray) -> float:
-    """Calibrates temperature strictly in [1.0, 5.0] on OOD val logits so calibration NEVER
-    artificially sharpens overconfident predictions (T < 1.0)."""
+def fit_temperature(
+    logits: np.ndarray,
+    labels: np.ndarray,
+    t_min: float = 0.65,
+    t_max: float = 4.0,
+) -> float:
+    """Calibrates temperature on a clean held-out calibration split minimizing NLL (cross-entropy),
+    clamped safely to `[t_min, t_max]`."""
     if len(logits) == 0:
         return 1.0
     logits_t = torch.tensor(logits, dtype=torch.float32)
     labels_t = torch.tensor(labels, dtype=torch.long)
-    log_temp = nn.Parameter(torch.zeros(1))
-    opt = torch.optim.LBFGS([log_temp], lr=0.1, max_iter=40)
     ce = nn.CrossEntropyLoss()
+
+    # Exact grid + L-BFGS refinement avoids local minima cleanly
+    best_t = 1.0
+    best_loss = float("inf")
+    for cand in np.linspace(t_min, t_max, 68):
+        with torch.no_grad():
+            loss = float(ce(logits_t / float(cand), labels_t).item())
+        if loss < best_loss:
+            best_loss = loss
+            best_t = float(cand)
+
+    log_temp = nn.Parameter(torch.tensor([float(np.log(best_t))], dtype=torch.float32))
+    opt = torch.optim.LBFGS([log_temp], lr=0.05, max_iter=30)
 
     def closure():
         opt.zero_grad()
-        temp = torch.exp(log_temp).clamp(1.0, 5.0)
+        temp = torch.exp(log_temp).clamp(t_min, t_max)
         loss = ce(logits_t / temp, labels_t)
         loss.backward()
         return loss
 
     opt.step(closure)
-    return float(torch.exp(log_temp).clamp(1.0, 5.0).item())
+    return float(torch.exp(log_temp).clamp(t_min, t_max).item())
 
 
 def softmax_pos(logits: np.ndarray, temp: float = 1.0) -> np.ndarray:
@@ -351,6 +403,8 @@ def main() -> None:
     parser.add_argument("--dataset", type=Path, default=None, help="Single JSONL (auto 90/10 split)")
     parser.add_argument("--train-file", type=Path, default=None)
     parser.add_argument("--val-file", type=Path, default=None)
+    parser.add_argument("--cal-file", type=Path, default=None, help="Disjoint calibration JSONL for Temperature Scaling")
+    parser.add_argument("--init-ckpt", type=Path, default=None, help="Optional warm-start checkpoint dir containing model.pt")
     parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/mmbert-v3"))
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=24)
@@ -362,6 +416,7 @@ def main() -> None:
     parser.add_argument("--grad-accum", type=int, default=1)
     parser.add_argument("--mcp-loss-weight", type=float, default=1.8)
     parser.add_argument("--model-tag", type=str, default="v5")
+    parser.add_argument("--supports-pairwise", action="store_true")
     args = parser.parse_args()
 
     backbone_id = BACKBONES[args.backbone]
@@ -390,6 +445,11 @@ def main() -> None:
     val_loader = DataLoader(val_ds, batch_size=args.batch_size * 2, shuffle=False, num_workers=4, pin_memory=True)
 
     model = AegisMultiTaskEncoder(backbone_id, dropout=args.dropout).to(device)
+    if args.init_ckpt is not None:
+        init_pt = args.init_ckpt / "model.pt"
+        init_state = torch.load(init_pt, map_location="cpu", weights_only=True)
+        model.load_state_dict(init_state["state_dict"])
+        print(f"Warm-started model weights from {init_pt}")
     if hasattr(model.encoder, "gradient_checkpointing_enable"):
         model.encoder.gradient_checkpointing_enable()
 
@@ -407,9 +467,9 @@ def main() -> None:
     total_steps = (len(train_loader) // max(1, args.grad_accum)) * args.epochs
     scheduler = get_cosine_schedule_with_warmup(optimizer, int(total_steps * 0.10), total_steps)
 
-    # Boost HEALTH (GDPR Art. 9) slightly while keeping other entity weights gentle to suppress FPs
+    # Boost HEALTH (GDPR Art. 9) and LOC (MEDDOCAN clinical/address recall) gently while suppressing FPs
     ner_weights = torch.tensor(
-        [0.85, 1.15, 1.15, 1.15, 1.15, 1.15, 1.15, 1.45, 1.45, 1.15, 1.15],
+        [0.85, 1.15, 1.15, 1.15, 1.15, 1.30, 1.30, 1.45, 1.45, 1.15, 1.15],
         device=device,
     )
     ner_ce = nn.CrossEntropyLoss(weight=ner_weights, ignore_index=-100, label_smoothing=args.label_smoothing)
@@ -466,14 +526,36 @@ def main() -> None:
             best_metrics = val_m
             torch.save({"backbone": backbone_id, "state_dict": model.state_dict()}, args.output_dir / "model.pt")
 
-    # Fit Temperature Scaling strictly in [1.0, 5.0] on best checkpoint OOD validation logits
-    inj_logits_best = best_metrics.pop("_inj_logits", np.array([]))
-    inj_labels_best = best_metrics.pop("_inj_labels", np.array([]))
-    pois_logits_best = best_metrics.pop("_pois_logits", np.array([]))
-    pois_labels_best = best_metrics.pop("_pois_labels", np.array([]))
+    # Fit Temperature Scaling on clean disjoint calibration split (if provided) or best val logits
+    if args.cal_file and args.cal_file.exists():
+        best_ckpt = torch.load(args.output_dir / "model.pt", map_location="cpu", weights_only=True)
+        model.load_state_dict(best_ckpt["state_dict"])
+        cal_rows = load_jsonl(args.cal_file)
+        cal_loader = DataLoader(
+            MultiTaskDataset(cal_rows, tokenizer, max_len=args.max_len),
+            batch_size=args.batch_size * 2,
+            shuffle=False,
+            num_workers=4,
+            pin_memory=True,
+        )
+        cal_m = evaluate(model, cal_loader, device, use_bf16)
+        inj_logits_best = cal_m.pop("_inj_logits", np.array([]))
+        inj_labels_best = cal_m.pop("_inj_labels", np.array([]))
+        pois_logits_best = cal_m.pop("_pois_logits", np.array([]))
+        pois_labels_best = cal_m.pop("_pois_labels", np.array([]))
+        best_metrics.pop("_inj_logits", None)
+        best_metrics.pop("_inj_labels", None)
+        best_metrics.pop("_pois_logits", None)
+        best_metrics.pop("_pois_labels", None)
+        best_metrics["cal_samples"] = len(cal_rows)
+    else:
+        inj_logits_best = best_metrics.pop("_inj_logits", np.array([]))
+        inj_labels_best = best_metrics.pop("_inj_labels", np.array([]))
+        pois_logits_best = best_metrics.pop("_pois_logits", np.array([]))
+        pois_labels_best = best_metrics.pop("_pois_labels", np.array([]))
 
-    inj_temp = fit_temperature(inj_logits_best, inj_labels_best)
-    pois_temp = fit_temperature(pois_logits_best, pois_labels_best)
+    inj_temp = fit_temperature(inj_logits_best, inj_labels_best, t_min=1.0, t_max=3.0)
+    pois_temp = fit_temperature(pois_logits_best, pois_labels_best, t_min=1.0, t_max=3.0)
     best_metrics["xpia_ece_raw"] = compute_ece(softmax_pos(inj_logits_best, 1.0), inj_labels_best) if len(inj_logits_best) else 0.0
     best_metrics["xpia_ece_cal"] = compute_ece(softmax_pos(inj_logits_best, inj_temp), inj_labels_best) if len(inj_logits_best) else 0.0
     best_metrics["mcp_ece_raw"] = compute_ece(softmax_pos(pois_logits_best, 1.0), pois_labels_best) if len(pois_logits_best) else 0.0
@@ -487,6 +569,7 @@ def main() -> None:
         "stride_chars": 1250,
         "injection_temperature": round(inj_temp, 4),
         "tool_poisoning_temperature": round(pois_temp, 4),
+        "supports_pairwise": bool(args.supports_pairwise),
         "ner_labels": NER_LABELS,
     }
     (args.output_dir / "aegis_model_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")

@@ -45,17 +45,21 @@ BIN="${ROOT_DIR}/target/release/aegis-gw"
 ADMIN_URL="http://127.0.0.1:61890"
 DATA_URL="http://127.0.0.1:8090"
 
-# 1. Crear aegis-gw.toml automáticamente si no existe (activando Tier-1 v5-distilled y HITL)
+# 1. Crear aegis-gw.toml automáticamente si no existe (activando Tier-1 v6.2-distilled o v5 y HITL)
 if [[ ! -f "$CONFIG" && "$DEMO_MODE" -eq 0 ]]; then
   echo "[aegis] No existe ${CONFIG}; creando configuración local desde config/aegis-gw.example.toml..."
   cp "${ROOT_DIR}/config/aegis-gw.example.toml" "$CONFIG"
   sed -i 's/^default_mode = "passthrough"/default_mode = "anonymize"/' "$CONFIG"
   sed -i 's/^trifecta_action = "deny"/trifecta_action = "require_hitl"/' "$CONFIG"
-  if [[ -f "${ROOT_DIR}/models/aegis-encoder-v5/aegis-encoder-v1-int8.onnx" ]]; then
+  if [[ -f "${ROOT_DIR}/models/aegis-encoder-v6.2/aegis-encoder-v1-int8.onnx" ]]; then
+    sed -i 's/^enabled = false/enabled = true/' "$CONFIG"
+    echo "[aegis] Tier-1 ONNX Aegis-Encoder-v6.2-distilled (Pairwise + Selective-INT8) detectado -> activado en CPU (0 MiB VRAM)."
+  elif [[ -f "${ROOT_DIR}/models/aegis-encoder-v5/aegis-encoder-v1-int8.onnx" ]]; then
+    sed -i 's/aegis-encoder-v6.2/aegis-encoder-v5/g' "$CONFIG"
     sed -i 's/^enabled = false/enabled = true/' "$CONFIG"
     echo "[aegis] Tier-1 ONNX Aegis-Encoder-v5-distilled (Selective-INT8) detectado -> activado en CPU (0 MiB VRAM)."
   else
-    echo "[aegis] Modelo local v5 no encontrado; arrancando con Tier-0 SIMD determinista."
+    echo "[aegis] Modelo local Tier-1 no encontrado; arrancando con Tier-0 SIMD determinista."
   fi
 fi
 
@@ -94,7 +98,11 @@ if [[ "$DEMO_MODE" -eq 1 ]]; then
   DEMO_CFG="$(mktemp /tmp/aegis-demo-XXXXXX.toml)"
   TMP_FILES+=("$DEMO_CFG")
   SEMANTIC_ENABLED="false"
-  if [[ -f "${ROOT_DIR}/models/aegis-encoder-v5/aegis-encoder-v1-int8.onnx" ]]; then
+  DEMO_MODEL_DIR="${ROOT_DIR}/models/aegis-encoder-v6.2"
+  if [[ -f "${ROOT_DIR}/models/aegis-encoder-v6.2/aegis-encoder-v1-int8.onnx" ]]; then
+    SEMANTIC_ENABLED="true"
+  elif [[ -f "${ROOT_DIR}/models/aegis-encoder-v5/aegis-encoder-v1-int8.onnx" ]]; then
+    DEMO_MODEL_DIR="${ROOT_DIR}/models/aegis-encoder-v5"
     SEMANTIC_ENABLED="true"
   fi
   cat > "$DEMO_CFG" <<EOF
@@ -118,9 +126,9 @@ local_upstream = "demo-llm"
 
 [semantic]
 enabled = ${SEMANTIC_ENABLED}
-model_path = "${ROOT_DIR}/models/aegis-encoder-v5/aegis-encoder-v1-int8.onnx"
-tokenizer_path = "${ROOT_DIR}/models/aegis-encoder-v5/tokenizer.json"
-meta_path = "${ROOT_DIR}/models/aegis-encoder-v5/aegis_model_meta.json"
+model_path = "${DEMO_MODEL_DIR}/aegis-encoder-v1-int8.onnx"
+tokenizer_path = "${DEMO_MODEL_DIR}/tokenizer.json"
+meta_path = "${DEMO_MODEL_DIR}/aegis_model_meta.json"
 intra_op_threads = 3
 
 [policy]

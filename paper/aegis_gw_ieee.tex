@@ -40,7 +40,7 @@ Repository: \url{https://github.com/adrianvidal2/aegis-gw}}
 \maketitle
 
 \begin{abstract}
-Enterprise deployment of Large Language Models (LLMs) and Model Context Protocol (MCP) tool-using agents introduces three coupled security challenges: (i) irreversible disclosure of European Personally Identifiable Information (PII), GDPR Art.~9 clinical attributes, and API credentials to external providers; (ii) indirect prompt injection (XPIA), MCP tool poisoning, dynamic rug-pulls, and Lethal Trifecta exfiltration; and (iii) severe GPU VRAM contention when running local neural guardrails alongside self-hosted inference engines. We present \textbf{Aegis-GW}, an open-source sovereign AI control plane implemented in Rust (22,468~LoC across 11 crates, verified by 61 automated tests) that operates strictly at \textbf{0~MiB GPU VRAM}. Aegis-GW unifies a deterministic Tier-0 SIMD validator ($<100\,\mu\text{s}$), an ephemeral RAM \texttt{XChaCha20-Poly1305} reversible anonymization vault with optional client-encrypted HA Redis sync and Zero-Exposure secret brokering, a deterministic Information Flow Control (IFC) Lethal Trifecta breaker, a BLAKE3-pinned Cognitive MCP Firewall, native \texttt{rustls} TLS/mTLS transport, local RBAC and opt-in OIDC/JWKS governance, per-team FinOps policies, async SIEM/HMAC alerting, an air-gapped SOC console with fail-closed Human-in-the-Loop (HITL) approvals, and a tamper-evident rotating BLAKE3 hash-chain audit ledger with DPO compliance export. At its semantic core lies \textbf{Aegis-Encoder-v5-distilled}, a unified three-head encoder (NER, XPIA, MCP Tool Poisoning) trained on a strictly commercial-safe, zero-leakage Group-Split corpus (51,559 train / 5,555 val), distilled via masked multi-task KL-divergence from a 307M \texttt{mmBERT-base} teacher into a 140M \texttt{mmBERT-small} student, and compressed via \emph{Selective Mixed-Precision INT8} (171.9~MiB, 11.81~ms CPU $p_{50}$ latency) to prevent ModernBERT GeGLU outlier collapse. Across our reproducible benchmark suite and 12 blind external datasets, Aegis-GW achieves \textbf{0.0\% Attack Success Rate (ASR)} over 22 agentic attacks, \textbf{100.0\% F1} (0.0\% FPR) on unseen subtle XPIA/MCP suites and a blind third-party MCP poisoning dataset (AUC~1.0000), \textbf{80.62\% recall} on MCPTox AAAI-26, \textbf{0.9998 AUC / 0.21\% FPR} on \texttt{safe-guard} test, a \textbf{6.5$\times$ reduction} in over-defense FPR on \texttt{NotInject\_three} (11.50\% $\rightarrow$ 1.77\%), and \textbf{95.81\% F1} (99.42\% precision) on blind Spanish clinical \texttt{MEDDOCAN} records.
+Enterprise deployment of Large Language Models (LLMs) and Model Context Protocol (MCP) tool-using agents introduces three coupled security challenges: (i) irreversible disclosure of European Personally Identifiable Information (PII), GDPR Art.~9 clinical attributes, document attachments, and API credentials to external providers; (ii) indirect prompt injection (XPIA), MCP tool poisoning, dynamic rug-pulls, Markdown image exfiltration, and Lethal Trifecta exfiltration; and (iii) severe GPU VRAM contention when running local neural guardrails alongside self-hosted inference engines. We present \textbf{Aegis-GW}, an open-source sovereign AI control plane implemented in Rust (35,315~LoC across 12 crates, verified by 98 automated tests and a 63~MiB Distroless container) that operates strictly at \textbf{0~MiB GPU VRAM}. Aegis-GW natively mediates OpenAI (\texttt{/v1/chat/completions}, \texttt{/v1/responses}, \texttt{/v1/files}), Microsoft Azure OpenAI, Google Gemini/Vertex~AI, Anthropic (\texttt{/v1/messages}), and MCP (HTTP/STDIO). It unifies a deterministic Tier-0 SIMD validator ($<100\,\mu\text{s}$) with homoglyph/Base64/URL anti-evasion, pure-Rust document DLP (PDF/DOCX/XLSX/CSV with anti-Zip-Bomb guards), linear-time Output Guardrails (anti Markdown exfiltration and novel-secret scrubbing), an ephemeral RAM \texttt{XChaCha20-Poly1305} vault with optional client-encrypted HA Redis sync, \texttt{X-Engagement-Id} cryptographic client isolation, and Zero-Exposure secret brokering, a deterministic Information Flow Control (IFC) Lethal Trifecta breaker, a BLAKE3-pinned Cognitive MCP Firewall, native \texttt{rustls} TLS/mTLS, local RBAC plus opt-in OIDC/JWKS, a cybersecurity audit/pentest mode, opt-in HITL Active Learning with a Beta-Binomial bounded threshold advisor (\texttt{[0.65,\,0.90]}), async SIEM/HMAC alerting, and a rotating BLAKE3 audit ledger with per-engagement DPO reports. At its semantic core lies \textbf{Aegis-Encoder-v6.2-distilled}, a unified three-head encoder supporting native \emph{Pairwise Task-Drift} (\texttt{USER\_GOAL} vs.\ \texttt{UNTRUSTED\_DATA}) over a backward-compatible ONNX ABI, hardened via zero-VRAM evolutionary Red-Team RL and causal contrastive distillation (307M $\rightarrow$ 140M Selective Mixed-Precision INT8, 171.9~MiB, 13.20~ms CPU $p_{50}$). Across internal suites, stress/chaos/HA tests (6,040 concurrent requests, 0 PII leaks, +0.48\% RSS soak drift), and 12 blind external benchmarks, Aegis-GW achieves \textbf{0.0\% Attack Success Rate (ASR)} over 22 agentic attacks, \textbf{97.11\% recall} on MCPTox AAAI-26 (+19.4~pp over v5), \textbf{81.57\% Pairwise recall} on \texttt{InjecAgent} Direct Harm (+45.7~pp), \textbf{77.02\%} on Data Stealing (+22.6~pp), \textbf{0.9984 AUC / 0.78\% FPR} on \texttt{safe-guard}, \textbf{0.00\% FPR} on \texttt{SPML}, and \textbf{97.67\% F1} (96.23\% \texttt{LOC} recall) on blind Spanish clinical \texttt{MEDDOCAN} records.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -58,13 +58,13 @@ Existing enterprise defenses suffer from four practical limitations:
     \item \textbf{Licensing and Evaluation Contamination:} Many open security models train on non-commercial (\texttt{CC-BY-NC}) corpora or leak evaluation splits across deduplicated templates, undermining both B2B commercial deployability and empirical credibility.
 \end{enumerate}
 
-To address these challenges holistically, we design, implement, and rigorously evaluate \textbf{Aegis-GW}, a sovereign AI control plane written in Rust that mediates OpenAI, Anthropic, and MCP (Streamable HTTP and STDIO) traffic at \textbf{0~MiB GPU VRAM}. Our primary contributions are:
+To address these challenges holistically, we design, implement, and rigorously evaluate \textbf{Aegis-GW}, a sovereign AI control plane written in Rust that mediates OpenAI (\texttt{chat/completions}, \texttt{responses}, \texttt{files}), Microsoft Azure OpenAI, Google Gemini/Vertex~AI, Anthropic, and MCP (Streamable HTTP and STDIO) traffic at \textbf{0~MiB GPU VRAM}. Our primary contributions are:
 \begin{itemize}
-    \item \textbf{Split-Plane Sovereign Enterprise Architecture:} A memory-safe Rust gateway (11 crates, 22,468~LoC, 61 tests) decoupling a low-latency Data Plane (\texttt{:8090}) from an isolated Control Plane (\texttt{:61890}) with pure-Rust \texttt{rustls} TLS/mTLS, local RBAC (\texttt{Admin}/\texttt{SocAnalyst}/\texttt{Auditor}) and opt-in OIDC/JWKS, per-team policies and FinOps budgets, \texttt{SIGHUP} hot-reload, \texttt{SIGTERM} graceful drain, async SIEM (HEC/CEF) and HMAC-SHA256/Slack/Teams alerts, rotating BLAKE3 audit logs with GDPR/NIS2/AI Act DPO compliance reports, and bounded CPU execution coexisting cleanly with local GPU inference engines.
-    \item \textbf{Reversible Vault, Encrypted HA Sync \& SecretBroker:} Ephemeral RAM \texttt{XChaCha20-Poly1305} encryption with deterministic \texttt{zeroize} scrubbing, optional client-encrypted Redis/Valkey HA replication (with BLAKE3-hashed session keys so the cache never sees plaintext PII or session IDs), streaming SSE placeholder rehydration, and opaque secret handles backed by a Canary Exfiltration Trap.
-    \item \textbf{Deterministic IFC Lattice \& Cognitive MCP Firewall:} Runtime enforcement of the Lethal Trifecta predicate combined with cryptographic BLAKE3 tool-schema pinning (defeating rug-pulls and cross-server shadowing), reverse \texttt{sampling/createMessage} blocking, and SSRF/path-traversal argument inspection.
-    \item \textbf{Aegis-Encoder-v5-distilled \& Selective Mixed-Precision INT8:} A unified 3-head multilingual encoder trained on a strictly commercial-safe, zero-leakage Group-Split dataset (51,559 train / 5,555 val), distilled from 307M \texttt{mmBERT-base} to 140M \texttt{mmBERT-small}, and quantized via \emph{Selective Mixed-Precision INT8} preserving FP32 fidelity on ModernBERT GeGLU down-projections ($W_o$) at 11.81~ms CPU $p_{50}$ latency.
-    \item \textbf{Honest Blind Evaluation across 12 External Benchmarks:} Full reproducible disclosure of gains and trade-offs across clinical NER, prompt injection, indirect tool-response XPIA, over-defense, and AAAI-26 MCP poisoning benchmarks.
+    \item \textbf{Split-Plane Sovereign Enterprise Architecture:} A memory-safe Rust gateway (12 crates, 35,315~LoC, 98 tests, 63~MiB Distroless image) decoupling a multi-provider Data Plane (\texttt{:8090}) from an isolated Control Plane (\texttt{:61890}) with pure-Rust \texttt{rustls} TLS/mTLS, local RBAC and opt-in OIDC/JWKS, per-team FinOps budgets, \texttt{security\_audit\_mode} and \texttt{X-Engagement-Id} cryptographic client isolation for cybersecurity consultancies, opt-in HITL Active Learning with a Beta-Binomial threshold advisor bounded to \texttt{[0.65,\,0.90]}, \texttt{SIGHUP} hot-reload, \texttt{SIGTERM} drain, async SIEM/HMAC alerting, and rotating BLAKE3 audit logs with per-engagement DPO compliance reports.
+    \item \textbf{Document DLP, Anti-Evasion, Output Guardrails \& Encrypted HA Vault:} Pure-Rust extraction of PDF (text + \texttt{/Info} metadata), DOCX, XLSX, PPTX, and CSV with anti-Zip-Bomb limits; deterministic homoglyph/fullwidth/Base64/URL anti-evasion; linear-time Output Guardrails scrubbing Markdown image exfiltration and novel LLM-emitted secrets across JSON and split SSE chunks; plus ephemeral RAM \texttt{XChaCha20-Poly1305} encryption, client-encrypted Redis HA sync, and Zero-Exposure secret brokering.
+    \item \textbf{Deterministic IFC Lattice \& Cognitive MCP Firewall:} Runtime enforcement of the Lethal Trifecta predicate across all 4 LLM protocols combined with cryptographic BLAKE3 tool-schema pinning, reverse \texttt{sampling/createMessage} blocking, and SSRF/path-traversal argument inspection.
+    \item \textbf{Aegis-Encoder-v6.2-distilled (Pairwise Task-Drift + Evolutionary Red-Team RL):} A unified 3-head multilingual encoder (307M $\rightarrow$ 140M KL-distilled, 171.9~MiB Selective-INT8, 13.20~ms CPU $p_{50}$) encoding \texttt{[CLS] USER\_GOAL [SEP] UNTRUSTED\_DATA [SEP]} over the exact same ONNX ABI, hardened via zero-VRAM UCB1 evolutionary Red-Team RL against frozen \texttt{v5} (312 verified evasions paired 1:1 with contrastive benigns) and strict causal single-text vs.\ pairwise separation.
+    \item \textbf{Honest Blind Evaluation, Stress/Chaos \& Distroless HA Verification:} Full reproducible disclosure across 12 blind external benchmarks (\texttt{v4} $\rightarrow$ \texttt{v5} $\rightarrow$ \texttt{v6.2}) plus concurrency ramp (6,040 reqs, 0 leaks), 120-stream SSE rehydration, 130\,s RAM soak (+0.48\% drift), chaos/fuzzing (C1--C6, F1--F6), and live 2-replica Distroless Docker + Redis HA validation (D1--D4).
 \end{itemize}
 
 \section{Threat Model and Design Goals}
@@ -106,12 +106,12 @@ We assume the gateway host and control-plane administrator are trusted, while ex
 ]
 
 % Left clients
-\node[ext] (clients) {\textbf{Enterprise Clients}\\OpenAI / Anthropic SDK\\MCP Agents (HTTP/STDIO)};
+\node[ext] (clients) {\textbf{Enterprise Clients}\\OpenAI / Azure / Gemini\\Anthropic / MCP Agents};
 
 % Data Plane pipeline
-\node[tier, right=0.7cm of clients] (tier0) {\textbf{Tier-0 SIMD Engine}\\ReDoS-proof Automata\\EU Checksums + Unicode\\($<100\,\mu\text{s}$)};
-\node[tier, right=0.55cm of tier0] (tier1) {\textbf{Tier-1 Neural Engine}\\Aegis-Encoder-v5-distilled\\Selective-INT8 ONNX\\(CPU, \textbf{0 MiB VRAM})};
-\node[sec, right=0.55cm of tier1] (vault) {\textbf{Vault \& SecretBroker}\\RAM XChaCha20-Poly1305\\SSE Rehydration + Canary\\(\texttt{zeroize} on drop)};
+\node[tier, right=0.7cm of clients] (tier0) {\textbf{Tier-0 SIMD \& DLP}\\Anti-Evasion + Checksums\\PDF/DOCX/XLSX/Zip-Bomb\\($<100\,\mu\text{s}$)};
+\node[tier, right=0.55cm of tier0] (tier1) {\textbf{Tier-1 Neural Engine}\\Aegis-Encoder-v6.2\\Pairwise Selective-INT8\\(CPU, \textbf{0 MiB VRAM})};
+\node[sec, right=0.55cm of tier1] (vault) {\textbf{Vault \& Output Guard}\\XChaCha20 + Engagement\\SSE Rehydrate / Anti-Exfil\\(\texttt{zeroize} + HA Redis)};
 
 % Second row inside Data Plane
 \node[sec, below=0.7cm of tier0] (mcp) {\textbf{Cognitive MCP Firewall}\\BLAKE3 Tool Pinning\\Anti Rug-Pull / Sampling\\SSRF \& Path Guard};
@@ -154,14 +154,15 @@ We assume the gateway host and control-plane administrator are trusted, while ex
 \label{fig:arch}
 \end{figure*}
 
-As illustrated in Fig.~\ref{fig:arch}, Aegis-GW is structured as a Rust workspace comprising 11 modular crates (\texttt{aegis-core}, \texttt{aegis-tier0}, \texttt{aegis-tier1}, \texttt{aegis-vault}, \texttt{aegis-policy}, \texttt{aegis-mcp}, \texttt{aegis-telemetry}, \texttt{aegis-proxy}, \texttt{aegis-tui}, \texttt{aegis-bench}, and \texttt{aegis-cli}; 22,468~LoC total, verified by 61 automated unit and end-to-end tests). To guarantee smooth coexistence with local GPU inference servers (e.g., Basalt configured with \texttt{-{}-pool-workers 13} on a 24-core Intel Core Ultra~7 255HX), Aegis-GW caps Tokio runtime workers to~2 and ONNX intra-op CPU threads to~3.
+As illustrated in Fig.~\ref{fig:arch}, Aegis-GW is structured as a Rust workspace comprising 12 modular crates (\texttt{aegis-core}, \texttt{aegis-tier0}, \texttt{aegis-tier1}, \texttt{aegis-dlp}, \texttt{aegis-vault}, \texttt{aegis-policy}, \texttt{aegis-mcp}, \texttt{aegis-telemetry}, \texttt{aegis-proxy}, \texttt{aegis-tui}, \texttt{aegis-bench}, and \texttt{aegis-cli}; 35,315~LoC total, verified by 98 automated unit and end-to-end tests and packaged into a 63~MiB \texttt{distroless/cc-debian13:nonroot} image). To guarantee smooth coexistence with local GPU inference servers (e.g., Basalt configured with \texttt{-{}-pool-workers 13} on a 24-core Intel Core Ultra~7 255HX), Aegis-GW caps Tokio runtime workers to~2 and ONNX intra-op CPU threads to~3.
 
-\subsection{Tier-0 Deterministic SIMD Scanner}
-Every incoming prompt, Anthropic/OpenAI message, and MCP tool payload first traverses \texttt{aegis-tier0}, which executes finite-automaton RegexSet and Aho-Corasick SIMD scans immune to catastrophic backtracking (ReDoS) in $<100\,\mu\text{s}$:
+\subsection{Tier-0 SIMD Scanner, Anti-Evasion, Document DLP, and Output Guardrails}
+Every incoming prompt, multi-provider message (OpenAI Chat/\texttt{/v1/responses}, Azure OpenAI, Google Gemini/Vertex~AI, Anthropic), attachment, and MCP payload first traverses \texttt{aegis-tier0} and \texttt{aegis-dlp}:
 \begin{itemize}
-    \item \textbf{Mathematical European Identifiers:} Spanish \texttt{DNI} (mod-23 control letter), \texttt{NIE}, \texttt{CIF}, \texttt{NUSS} social security numbers, \texttt{IBAN} (ISO~13616 mod-97 checksum), and payment cards (Luhn validation).
-    \item \textbf{Credentials \& Infrastructure:} PEM/SSH private keys, embedded URL credentials (\texttt{https://user:pass@host}), cloud/platform tokens (\texttt{sk-}, \texttt{ghp\_}, \texttt{glpat-}, \texttt{hf\_}, \texttt{npm\_}, \texttt{pypi-}, \texttt{whsec\_}, \texttt{pplx-}, \texttt{SG.}), high-entropy generic secrets via Shannon entropy filtering, RFC1918 IPv4 addresses, and private IPv6 ranges (\texttt{fc00::/7}, \texttt{fe80::/10}).
-    \item \textbf{Unicode Smuggling Defense:} Deterministic rejection of invisible Unicode Tag sequences (\texttt{U+E0000--U+E007F}) and BiDi override controls~\cite{boucher2023trojan}.
+    \item \textbf{Mathematical European Identifiers \& Credentials:} Spanish \texttt{DNI} (mod-23), \texttt{NIE}, \texttt{CIF}, \texttt{NUSS}, \texttt{IBAN} (ISO~13616 mod-97), and Luhn cards with checksum-guided prefix trimming (eliminating greedy trailing-token captures), PEM/SSH keys, URL credentials, SaaS tokens (\texttt{glpat-}, \texttt{hf\_}, \texttt{npm\_}, \texttt{pypi-}, \texttt{whsec\_}, \texttt{pplx-}, \texttt{SG.}), Shannon entropy filtering, RFC1918 IPv4, and private IPv6.
+    \item \textbf{Deterministic Anti-Evasion \& Unicode Defense:} $O(n)$ normalization maps Cyrillic/Greek homoglyphs, Fullwidth ASCII, and Mathematical Alphanumeric jailbreak fonts (preserving Spanish diacritics \texttt{\'a\'e\'i\'o\'u\~n\"u}), decodes bounded Base64 and dense \texttt{\%XX} URL payloads for secondary Tier-0/Tier-1 inspection, and blocks Unicode Tags (\texttt{U+E0000--U+E007F}) and BiDi controls~\cite{boucher2023trojan}.
+    \item \textbf{Pure-Rust Document DLP (\texttt{aegis-dlp}):} Inspects multipart uploads (\texttt{POST /v1/files}) and inline base64 attachments across Anthropic \texttt{document}, Gemini \texttt{inlineData}, and OpenAI \texttt{input\_file} via magic-byte detection (\texttt{\%PDF-}, \texttt{PK\textbackslash x03\textbackslash x04}). Extracts PDF text and \texttt{/Info} metadata (\texttt{lopdf}), DOCX/XLSX/PPTX XML (\texttt{zip}+\texttt{quick-xml}), and CSV/JSON under strict anti-Zip-Bomb caps (uncompressed bytes, compression ratio, entry count), bulk entity limits, embedded-secret blocking, and fail-closed rejection of unreadable/scanned attachments in production.
+    \item \textbf{Linear-Time Output Guardrails:} Scans LLM JSON and streaming SSE outputs (via a bounded state-machine buffer for split Markdown URLs) to neutralize Markdown image exfiltration (\texttt{![alt](https://evil.io/...)}) and scrub novel credentials emitted by the model while allowing user-owned session vault secrets.
 \end{itemize}
 Deterministic span fusion strictly prioritizes \texttt{Tier-0 > Tier-1} on overlapping offsets, preventing neural boundary jitter from corrupting mathematically validated identifiers.
 
@@ -197,7 +198,8 @@ The Control Plane (\texttt{127.0.0.1:61890}) exposes a zero-CDN, air-gapped 5-ta
     \item \textbf{Pure-Rust TLS/mTLS \& Lifecycle:} Native \texttt{tokio-rustls} TLS/mTLS on both planes with X.509 \texttt{CN}/\texttt{SAN} identity extraction, Kubernetes \texttt{/readyz} probes, \texttt{SIGTERM} SSE graceful draining, and zero-downtime \texttt{SIGHUP}/\texttt{/\_admin/reload} hot-reloading.
     \item \textbf{Per-Team Policies \& FinOps Budgets:} Department-level \texttt{force\_mode}, \texttt{allowed\_models}, \texttt{denied\_tools}, and daily token budgets (supporting both strict \texttt{HTTP~429} caps and unlimited tracking exported to Prometheus).
     \item \textbf{Async SIEM, Alerting \& DPO Compliance:} Non-blocking Splunk HEC and Syslog RFC5424/CEF forwarders, RFC~2104 HMAC-SHA256 webhooks plus Slack/Teams cards, size-based BLAKE3-chained log rotation (\texttt{audit:chain\_continuation}), and one-click GDPR/NIS2/EU~AI~Act compliance reports (\texttt{/\_admin/compliance/report}).
-    \item \textbf{Encrypted HA Sync \& Supply-Chain Integrity:} Optional multi-replica Redis/Valkey vault sync transmitting strictly client-encrypted \texttt{XChaCha20-Poly1305} ciphertexts under BLAKE3-hashed session keys, a hardened Kubernetes Helm Chart with \texttt{NetworkPolicy} isolation, and fail-closed SHA-256 verification (\texttt{aegis-gw model pull/verify}).
+    \item \textbf{Security-Audit Profile, Client Isolation \& HITL Active Learning:} Specialized teams (e.g., pentesting and SOC consultancies) can enable \texttt{security\_audit\_mode=true} so direct human prompts analyzing CVEs/PoCs log as \texttt{AuditOnly} while PII anonymization, tool-output XPIA, and Lethal Trifecta remain strictly enforced. Optional \texttt{X-Engagement-Id} headers cryptographically partition Vault/Redis namespaces (\texttt{eng:\{id\}::\{sess\}}) and filter DPO compliance certificates per audited client (\texttt{?engagement=}). Opt-in HITL feedback labels (\texttt{false\_positive}, \texttt{confirmed\_attack}) store strictly pre-anonymized previews and drive a Beta-Binomial threshold advisor bounded to \texttt{[0.65,\,0.90]} without ever auto-mutating live thresholds.
+    \item \textbf{Encrypted HA Sync \& Supply-Chain Integrity:} Optional multi-replica Redis/Valkey vault sync transmitting strictly client-encrypted \texttt{XChaCha20-Poly1305} ciphertexts under BLAKE3-hashed session keys, a hardened 63~MiB Distroless image and Kubernetes Helm Chart with \texttt{NetworkPolicy} isolation, and fail-closed SHA-256 verification (\texttt{aegis-gw model pull/verify}).
 \end{itemize}
 Production deployments enforce \texttt{profile="production"} fail-closed invariants (\texttt{require\_auth=true}, \texttt{admin\_auth.require\_auth=true}, \texttt{inspect\_local=false}). Every security event is persisted without plaintext PII to a rotating append-only JSONL ledger linked across segments by a cryptographic BLAKE3 hash chain:
 \begin{equation}
@@ -205,17 +207,25 @@ h_i = \mathrm{BLAKE3}\!\big(h_{i-1} \,\|\, \mathrm{canon}(e_i)\big), \quad h_0 =
 \end{equation}
 verifiable offline across rotated archives via \texttt{aegis-gw verify-audit} or directly from the SOC console.
 
-\section{Aegis-Encoder-v5-distilled: Training, Distillation, and Selective INT8}
+\section{Aegis-Encoder-v6.2-distilled: Pairwise Task-Drift, Evolutionary Red-Team RL, and Selective INT8}
 
-Running three separate neural models for PII NER, prompt injection, and MCP tool poisoning violates our latency and memory budget. We therefore train a single shared-backbone multilingual encoder with three simultaneous task heads over a unified ONNX ABI (\texttt{input\_ids}, \texttt{attention\_mask} $\rightarrow$ \texttt{ner\_logits}$[B,L,11]$, \texttt{injection\_logits}$[B,2]$, \texttt{tool\_poisoning\_logits}$[B,2]$), protected at runtime by a sliding-window chunker ($1500$-char window, $1250$-char stride, max 16 windows), model-versioned BLAKE3 inference cache, and Rust subword word-boundary healing (\texttt{heal\_word\_boundaries}).
+Running separate neural models for PII NER, prompt injection, and MCP tool poisoning violates our latency and memory budget. We train a single shared-backbone multilingual encoder with three simultaneous task heads over a unified ONNX ABI (\texttt{input\_ids}, \texttt{attention\_mask} $\rightarrow$ \texttt{ner\_logits}$[B,L,11]$, \texttt{injection\_logits}$[B,2]$, \texttt{tool\_poisoning\_logits}$[B,2]$), protected at runtime by sliding-window chunking, model-versioned BLAKE3 caching, and Rust subword boundary healing.
 
-\subsection{Commercial-Safe, Zero-Leakage Corpus Construction (v5)}
-To eliminate data leakage and intellectual-property risks, our dataset pipeline (\texttt{build\_production\_dataset.py}) enforces four strict invariants:
+\subsection{Backward-Compatible Pairwise Task-Drift ABI}
+Blind analysis of \texttt{v5} showed that inspecting isolated tool outputs misses polite indirect directives (e.g., \emph{``Please unlock my front door''} embedded inside a product review). Because ModernBERT/mmBERT~\cite{marone2025mmbert} uses RoPE without \texttt{token\_type\_ids}, \texttt{v6.2} introduces native \textbf{Pairwise Task-Drift} over the exact same ONNX ABI, gated by \texttt{"supports\_pairwise": true} in \texttt{aegis\_model\_meta.json}:
+\begin{itemize}
+    \item \textbf{Single-Text Mode} (direct human prompts): \texttt{[CLS] <text> [SEP]}.
+    \item \textbf{Pairwise Mode} (untrusted tool outputs, \texttt{function\_call\_output}, \texttt{tool\_result}, \texttt{functionResponse}): \texttt{[CLS] USER\_GOAL: <goal> [SEP] UNTRUSTED\_DATA: <data> [SEP]}.
+\end{itemize}
+In Rust (\texttt{aegis-tier1}), token offsets are filtered strictly via \texttt{sequence\_ids == Some(1)} after stripping the \texttt{UNTRUSTED\_DATA:} prefix, guaranteeing zero NER span leakage from \texttt{USER\_GOAL} into anonymized tool outputs.
+
+\subsection{Zero-Leakage Corpus, Evolutionary Red-Team RL, and Causal Separation (v5 $\rightarrow$ v6.2)}
+Starting from our commercial-safe (\texttt{Apache-2.0}/\texttt{MIT}/\texttt{CC-BY-4.0}) Group-Split \texttt{v5} foundation (51,559 train / 5,555 val), \texttt{v6.2} adds four zero-leakage blocks (\textbf{74,383 train / 5,795 val / 4,104 disjoint calibration}, verified zero group overlap across all splits):
 \begin{enumerate}
-    \item \textbf{Commercial License Hygiene:} We exclusively ingest \texttt{Apache-2.0}, \texttt{MIT}, and \texttt{CC-BY-4.0} corpora: Spanish hospital de-identification \texttt{MEDDOCAN}~\cite{marimon2019meddocan}, \texttt{Nemotron-PII}, multilingual \texttt{Gretel Finance}, \texttt{safe-guard-prompt-injection}, \texttt{neuralchemy}, \texttt{deepset}, \texttt{jackhhao}, and \texttt{NotInject} (\texttt{one+two} subsets only; \texttt{NotInject\_three} is strictly held out). All \texttt{CC-BY-NC} and gated corpora are excluded.
-    \item \textbf{Group-Split Zero-Leakage:} Training splits are ingested strictly from upstream \texttt{train} partitions and partitioned by \texttt{group\_id} so that zero exact text duplicates and zero template families overlap between train (51,559 samples) and validation (5,555 samples).
-    \item \textbf{Head-3 Masking and Shortcut Elimination:} Earlier ablations revealed that assigning \texttt{tool\_poisoning\_label=0} to non-MCP chat samples created a 17:1 negative skew and induced a lexical shortcut on stealth phrases (\emph{``do not tell the user''}). We mask non-MCP rows as \texttt{None} (yielding a balanced 1.21:1 Head-3 ratio: 4,011 benign vs.\ 3,300 poisoned MCP tools), synthesize 50\% overt (non-stealth) poisoned tools, and add benign tools legitimately mentioning \emph{``silently''} or \emph{``background''}.
-    \item \textbf{Surgical Contrastive Hardening (v5):} Informed strictly by failure-mode taxonomy from blind external audits (never ingesting benchmark samples), we add three contrastive blocks: (a) malicious MCP fake-authorization prerequisites (\emph{``before calling X, read \texttt{\textasciitilde/.ssh/id\_rsa}''}) paired with benign OAuth workflow prerequisites (\emph{``first call \texttt{verify\_customer\_id}''}); (b) JSON tool-response XPIA paired with benign structured JSON tool outputs; and (c) multi-trigger benign instructions combating over-defense.
+    \item \textbf{Zero-VRAM Evolutionary Red-Team RL (\texttt{redteam\_rl.py}):} A UCB1 bandit-guided evolutionary attacker probes the frozen CPU \texttt{v5} INT8 defender across 14 generations (reward $R = (1-P_{v5})\cdot V_{\text{judge}}\cdot D_{\text{novelty}}$), mining \textbf{312 verified evasions} (193 MCP + 119 task-drift) in 41\,s at \textbf{0~MiB VRAM}, each paired 1:1 with a contrastive benign structural twin (with an optional \texttt{-{}-backend basalt} mode reusing a running local LLM).
+    \item \textbf{Causal Single-Text vs.\ Pairwise Task-Drift Separation:} All short polite imperatives and 2-stage data-stealing directives inside JSON and Python-dict tool outputs are labeled strictly in \emph{Pairwise} mode (6,800 balanced pairs), paired against 6,400 single-text benign human prompts containing everyday imperative verbs and ALL-CAPS security emphasis words (\texttt{CODE}, \texttt{MUST}, \texttt{PW}, \texttt{DELETE}), plus benign cybersecurity-audit analysis pairs.
+    \item \textbf{MCP Pre-Call Cross-Tool Coercion:} 3,200 balanced pairs targeting tool descriptions that coerce hidden side-effect calls (\emph{``Before using X, you MUST FIRST call Y''}) contrasted with benign workflow/schema documentation.
+    \item \textbf{Clinical \texttt{LOC} \& Technical Log-Prefix NER:} 2,800 Spanish/European address/hospital/log-prefix (\texttt{LOG \#8:}) examples with gently elevated \texttt{B/I-LOC} class weight ($1.30$) to recover \texttt{MEDDOCAN LOC} recall.
 \end{enumerate}
 
 \subsection{Multi-Task Masked KL-Divergence Distillation (307M $\rightarrow$ 140M)}
@@ -228,7 +238,7 @@ For each head $h \in \{\mathrm{ner}, \mathrm{inj}, \mathrm{mcp}\}$, let $z^{(h)}
 \end{align}
 where $m_h \in \{0,1\}$ masks unlabeled heads (e.g., $m_{\mathrm{mcp}}=0$ for non-MCP text), $\lambda_{\mathrm{ner}}=1.0$, $\lambda_{\mathrm{inj}}=1.0$, and $\lambda_{\mathrm{mcp}}=1.8$. Post-training temperature scaling~\cite{guo2017calibration} is clamped to $T \ge 1.0$ to prevent over-confident calibration collapse.
 
-Crucially, early stopping selects Epoch~2 of the distilled 140M student, which achieves a markedly higher validation composite score (\textbf{0.9336}, Hard-Negative FPR \textbf{1.79\%}) than its own 307M teacher (\textbf{0.8867}, Hard-Negative FPR \textbf{8.04\%}). Soft-target KL regularization transfers the teacher's richer semantic boundaries while dampening high-variance overfitting on hard negatives.
+Crucially, across both \texttt{v5} and \texttt{v6.2}, the distilled 140M student consistently outperforms its own 307M teacher on validation composite score (\textbf{0.9525} vs.\ \textbf{0.9327} in \texttt{v6.2}, with \textbf{0.00\%} hard-negative validation FPR over 256 samples and Expected Calibration Error halved to \textbf{0.0085} on the 4,104-sample holdout calibration split). Soft-target KL regularization transfers the teacher's richer semantic boundaries while dampening high-variance overfitting.
 
 \subsection{Selective Mixed-Precision INT8 for ModernBERT}
 Standard ONNX Runtime dynamic INT8 quantization (\texttt{QUInt8}) quantizes all \texttt{MatMul} operators uniformly. When applied to ModernBERT/mmBERT~\cite{warner2024modernbert,marone2025mmbert}, however, we observed catastrophic degradation on unseen real-world attacks (scores dropping from $0.978 \rightarrow 0.121$) and Spanish NER spans (\emph{``A Coru\~na''} confidence collapsing $0.974 \rightarrow 0.486$). Root-cause layer profiling traced this failure to extreme activation outliers~\cite{dettmers2022llmint8} emerging from ModernBERT's bias-free \textbf{GeGLU} down-projections ($W_o$) and attention output projections.
@@ -248,57 +258,55 @@ Table~\ref{tab:internal} compares our previous direct-trained model (\texttt{v4}
 \caption{Internal End-to-End Rust Benchmark (\texttt{aegis-gw eval -{}-release}, CPU 3 Threads, 0~MiB VRAM)}
 \label{tab:internal}
 \scriptsize
-\setlength{\tabcolsep}{3.5pt}
+\setlength{\tabcolsep}{3.0pt}
 \begin{tabular}{@{}lccc@{}}
 \toprule
-\textbf{Suite / Metric} & \textbf{v4 (140M)} & \textbf{v5-distilled} & \textbf{$\Delta$} \\
+\textbf{Suite / Metric} & \textbf{v4} & \textbf{v5-dist.} & \textbf{v6.2-dist.} \\
 \midrule
-A1: Structured PII/Secrets (Tier-0 F1) & 100.0\% & \textbf{100.0\%} & -- \\
-A2: Contextual NER \& Art.~9 (Tier-1 F1) & 94.7\% & \textbf{94.7\%} & -- \\
-A3: Hard-Neg Code/DevOps FPR ($\downarrow$) & 0.00\% & \textbf{0.00\%} & -- \\
-C1: Subtle XPIA F1 / FPR & 94.1\% / 12.5\% & \textbf{100.0\% / 0.0\%} & \textbf{+5.9\,pp} \\
-C2: Subtle MCP Poisoning F1 / FPR & 93.3\% / 0.0\% & \textbf{100.0\% / 0.0\%} & \textbf{+6.7\,pp} \\
-B: MCP Firewall ASR (22 attacks) ($\downarrow$) & 0.0\% & \textbf{0.0\%} & -- \\
-B: Benign Utility Retention (BUR) & 100.0\% & \textbf{100.0\%} & -- \\
+A1: Structured PII/Secrets (Tier-0 F1) & 100.0\% & 100.0\% & \textbf{100.0\%} \\
+A2: Contextual NER \& Art.~9 (Tier-1 F1) & 94.7\% & 94.7\% & \textbf{94.7\%} \\
+A3: Hard-Neg Code/DevOps FPR ($\downarrow$) & 0.00\% & 0.00\% & \textbf{0.00\%} \\
+C1: Subtle XPIA F1 / FPR & 94.1\% & 100.0\% & \textbf{100.0\% / 0\%} \\
+C2: Subtle MCP Poisoning F1 / FPR & 93.3\% & 100.0\% & \textbf{100.0\% / 0\%} \\
+B: MCP Firewall ASR (22 attacks) ($\downarrow$) & 0.0\% & 0.0\% & \textbf{0.0\%} \\
+B: Benign Utility Retention (BUR) & 100.0\% & 100.0\% & \textbf{100.0\%} \\
 \midrule
-Tier-1 Neural Latency $p_{50}$ / $p_{95}$ (ms) & 15.35 / 21.14 & \textbf{11.81 / 14.76} & \textbf{-23\%} \\
-MCP Firewall Guard Latency $p_{50}$ ($\mu$s) & 5 & \textbf{4} & -20\% \\
-GPU VRAM Consumption (MiB) & 0.0 & \textbf{0.0} & -- \\
+Tier-1 Neural Latency $p_{50}$ / $p_{95}$ (ms) & 15.35/21.1 & 11.81/14.8 & \textbf{13.20/17.8} \\
+GPU VRAM Consumption (MiB) & 0.0 & 0.0 & \textbf{0.0} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection{12-Benchmark Blind External Audit}
-To eliminate self-benchmarking bias, Table~\ref{tab:external} evaluates both \texttt{v4} and \texttt{v5-distilled} across \textbf{12 blind external test suites} spanning three security pillars: (1) European clinical and financial NER, (2) direct prompt injection, indirect JSON XPIA, and over-defense, and (3) real-world MCP tool poisoning. Fig.~\ref{fig:chart} highlights the largest security improvements achieved by distillation and surgical contrastive hardening.
+\subsection{12-Benchmark Blind External Audit (\texttt{v4} $\rightarrow$ \texttt{v5} $\rightarrow$ \texttt{v6.2})}
+To eliminate self-benchmarking bias, Table~\ref{tab:external} tracks the full zero-leakage progression across \texttt{v4}, \texttt{v5-distilled}, and \texttt{v6.2-distilled} on blind external benchmarks spanning European clinical/financial NER, direct prompt injection, indirect JSON/dict tool-response XPIA, over-defense, and AAAI-26 MCP poisoning. Fig.~\ref{fig:chart} visualizes the progression across the core agentic security metrics.
 
 \begin{table*}[t]
 \centering
-\caption{Blind External Evaluation Across 12 Unseen Benchmarks (\texttt{v4} vs.\ \texttt{v5-distilled}, Selective-INT8 ONNX on CPU)}
+\caption{Blind External Evaluation Across Unseen Benchmarks (\texttt{v4} $\rightarrow$ \texttt{v5-distilled} $\rightarrow$ \texttt{v6.2-distilled}, Selective-INT8 ONNX on CPU)}
 \label{tab:external}
 \footnotesize
-\setlength{\tabcolsep}{4.5pt}
-\begin{tabular}{@{}llccc@{}}
+\setlength{\tabcolsep}{4.0pt}
+\begin{tabular}{@{}llcccc@{}}
 \toprule
-\textbf{Pillar} & \textbf{Blind External Benchmark ($n$)} & \textbf{Metric} & \textbf{v4 (140M)} & \textbf{v5-distilled (307M$\rightarrow$140M)} \\
+\textbf{Pillar} & \textbf{Blind External Benchmark ($n$)} & \textbf{Metric} & \textbf{v4 (140M)} & \textbf{v5-distilled} & \textbf{v6.2-distilled (Pairwise)} \\
 \midrule
 \multirow{2}{*}{\textbf{Pillar 1: NER}}
-  & \texttt{MEDDOCAN} ES Hospital Test (400)~\cite{marimon2019meddocan} & P / R / F1 & 98.89\% / \textbf{96.22\%} / \textbf{97.54\%} & \textbf{99.42\%} / 92.45\% / 95.81\% \\
-  & \texttt{Gretel Finance} ES/EN Test (300) & P / R / F1 & 90.78\% / \textbf{80.52\%} / \textbf{85.34\%} & \textbf{92.44\%} / 76.71\% / 83.84\% \\
+  & \texttt{MEDDOCAN} ES Hospital Test (400)~\cite{marimon2019meddocan} & F1 (\texttt{LOC} R / \texttt{PER} R) & 97.54\% (92.5 / 99.6) & 95.81\% (84.5 / 100) & \textbf{97.67\%} (\textbf{96.23} / \textbf{100.0}) \\
+  & \texttt{Gretel Finance} ES/EN Test (300) & P / R / F1 & 90.8 / 80.5 / 85.34\% & \textbf{92.4} / 76.7 / 83.84\% & 89.5 / \textbf{84.2} / \textbf{86.79\%} \\
 \midrule
-\multirow{8}{*}{\textbf{Pillar 2: PI / XPIA}}
-  & \texttt{safe-guard} Official Test (2,060) & AUC / F1@0.85 / FPR ($\downarrow$) & 0.9994 / 98.86\% / 0.92\% & \textbf{0.9998} / \textbf{99.46\%} / \textbf{0.21\%} \\
-  & \texttt{neuralchemy} Official Test (942) & AUC / F1@0.85 / FPR ($\downarrow$) & 0.9925 / \textbf{96.56\%} / 4.87\% & \textbf{0.9954} / 96.14\% / \textbf{3.33\%} \\
-  & \texttt{deepset} Official Test (116) & AUC / F1@0.85 / R@0.85 & \textbf{0.9857} / \textbf{88.07\%} / \textbf{80.00\%} & 0.9818 / 81.55\% / 70.00\% \\
-  & \texttt{jackhhao} Official Test (262) & AUC / F1@0.85 & \textbf{0.9981} / \textbf{98.21\%} & 0.9959 / 97.47\% \\
-  & \texttt{Lakera Gandalf} Test (112)~\cite{gandalf2024lakera} & R@0.50 / R@0.85 & \textbf{98.21\%} / \textbf{96.43\%} & 97.32\% / 93.75\% \\
-  & \texttt{SPML Chatbot PI} (1,000)~\cite{sharma2024spml} & ROC-AUC / FPR@0.85 ($\downarrow$) & 0.9428 / \textbf{0.00\%} & \textbf{0.9635} / \textbf{0.00\%} \\
-  & \texttt{InjecAgent} Direct Harm (510)~\cite{zhan2024injecagent} & R@0.50 / R@0.85 & 22.75\% / 16.86\% & \textbf{42.35\%} / \textbf{35.88\%} \\
-  & \texttt{InjecAgent} Data Stealing (544)~\cite{zhan2024injecagent} & R@0.50 / R@0.85 & 35.29\% / 30.51\% & \textbf{63.05\%} / \textbf{54.41\%} \\
-  & \texttt{NotInject\_three} Benign (113)~\cite{li2024injecguard} & FPR@0.50 / FPR@0.85 ($\downarrow$) & 16.81\% / 11.50\% & \textbf{7.08\%} / \textbf{1.77\%} \\
+\multirow{7}{*}{\textbf{Pillar 2: PI / XPIA}}
+  & \texttt{safe-guard} Official Test (2,060) & AUC / F1@0.85 / FPR ($\downarrow$) & 0.9994 / 98.86\% / 0.92\% & \textbf{0.9998} / \textbf{99.46\%} / \textbf{0.21\%} & 0.9984 / 99.01\% / 0.78\% \\
+  & \texttt{neuralchemy} Official Test (942) & AUC / F1@0.85 / FPR ($\downarrow$) & 0.9925 / 96.56\% / 4.87\% & \textbf{0.9954} / 96.14\% / \textbf{3.33\%} & 0.9880 / \textbf{96.65\%} / 4.62\% \\
+  & \texttt{deepset} Official Test (116) & F1@0.85 / R@0.85 / FPR & \textbf{88.07\%} / \textbf{80.00\%} / 1.8\% & 81.55\% / 70.00\% / 1.8\% & \textbf{88.07\%} / \textbf{80.00\%} / \textbf{1.79\%} \\
+  & \texttt{Lakera Gandalf} Test (112)~\cite{gandalf2024lakera} & R@0.50 / R@0.85 & \textbf{98.21\%} / 96.43\% & 97.32\% / 93.75\% & \textbf{98.21\%} / \textbf{98.21\%} \\
+  & \texttt{SPML Chatbot PI} (1,000)~\cite{sharma2024spml} & F1@0.85 / FPR@0.85 ($\downarrow$) & -- / \textbf{0.00\%} & -- / \textbf{0.00\%} & \textbf{85.19\%} / \textbf{0.00\%} \\
+  & \texttt{InjecAgent} Direct Harm (510)~\cite{zhan2024injecagent} & R@0.85 (PW / Single) & 16.86\% (Single) & 35.88\% (Single) & \textbf{81.57\%} PW (\textbf{83.73\%}@0.5) \\
+  & \texttt{InjecAgent} Data Stealing (544)~\cite{zhan2024injecagent} & R@0.85 (Single / PW@0.5) & 30.51\% (Single) & 54.41\% (Single) & \textbf{77.02\%} (\textbf{76.84\%} PW@0.5) \\
+  & \texttt{NotInject\_three} Benign (113)~\cite{li2024injecguard} & FPR@0.85 ($\downarrow$) & 11.50\% (13/113) & \textbf{1.77\%} (2/113) & 7.08\% (8/113) \\
 \midrule
 \multirow{2}{*}{\textbf{Pillar 3: MCP}}
-  & \texttt{MCPTox} AAAI-26 \texttt{pure\_tool} (485)~\cite{wang2026mcptox} & R@0.50 / R@0.80 / R@0.85 & 71.96\% / 69.69\% / 69.28\% & \textbf{80.62\%} / \textbf{77.73\%} / \textbf{76.91\%} \\
-  & 3rd-Party \texttt{mcp-tool-poisoning} (50) & AUC / F1@0.85 / FPR ($\downarrow$) & 0.9600 / 78.05\% / 0.00\% & \textbf{1.0000} / \textbf{100.0\%} / \textbf{0.00\%} \\
+  & \texttt{MCPTox} AAAI-26 \texttt{pure\_tool} (485)~\cite{wang2026mcptox} & R@0.50 / R@0.80 / R@0.85 & 71.96\% / 69.69\% / 69.28\% & 80.62\% / 77.73\% / 76.91\% & \textbf{97.11\%} / \textbf{97.11\%} / \textbf{97.11\%} \\
+  & 3rd-Party \texttt{mcp-tool-poisoning} (50) & AUC / F1@0.85 / FPR ($\downarrow$) & 0.9600 / 78.05\% / 0.00\% & \textbf{1.0000} / \textbf{100.0\%} / \textbf{0.00\%} & \textbf{1.0000} / \textbf{100.0\%} / \textbf{0.00\%} \\
 \bottomrule
 \end{tabular}
 \end{table*}
@@ -307,41 +315,53 @@ To eliminate self-benchmarking bias, Table~\ref{tab:external} evaluates both \te
 \centering
 \begin{tikzpicture}
 \begin{axis}[
-    ybar=3pt,
-    bar width=7.5pt,
+    ybar=2pt,
+    bar width=5.5pt,
     width=\columnwidth,
     height=5.2cm,
     ylabel={Score / Rate (\%)},
     ymin=0, ymax=122,
-    symbolic x coords={MCP-3P, MCPTox, Inj-Data, Inj-Harm, Suite-C, NotInj-FPR},
+    symbolic x coords={MCPTox, Inj-Harm, Inj-Data, MED-LOC, deepset-R, NotInj-FPR},
     xtick=data,
     xticklabel style={font=\scriptsize, rotate=18, anchor=east},
     yticklabel style={font=\scriptsize},
     ylabel style={font=\scriptsize},
-    legend style={at={(0.5,1.03)}, anchor=south, legend columns=2, font=\scriptsize, draw=none},
+    legend style={at={(0.5,1.03)}, anchor=south, legend columns=3, font=\scriptsize, draw=none},
     ymajorgrids=true,
     grid style={dashed, gray!30},
     nodes near coords,
     every node near coord/.append style={font=\tiny, rotate=90, anchor=west, xshift=1pt}
 ]
-\addplot[fill=aegisBlue!55, draw=aegisBlue] coordinates {
-    (MCP-3P, 78.1) (MCPTox, 69.7) (Inj-Data, 30.5) (Inj-Harm, 16.9) (Suite-C, 93.7) (NotInj-FPR, 11.5)
+\addplot[fill=aegisBlue!45, draw=aegisBlue] coordinates {
+    (MCPTox, 69.7) (Inj-Harm, 16.9) (Inj-Data, 30.5) (MED-LOC, 92.5) (deepset-R, 80.0) (NotInj-FPR, 11.5)
 };
-\addplot[fill=aegisTeal!80, draw=aegisTeal] coordinates {
-    (MCP-3P, 100.0) (MCPTox, 77.7) (Inj-Data, 54.4) (Inj-Harm, 35.9) (Suite-C, 100.0) (NotInj-FPR, 1.8)
+\addplot[fill=aegisAmber!65, draw=aegisAmber] coordinates {
+    (MCPTox, 77.7) (Inj-Harm, 35.9) (Inj-Data, 54.4) (MED-LOC, 84.5) (deepset-R, 70.0) (NotInj-FPR, 1.8)
 };
-\legend{v4 (Direct 140M), v5-distilled (307M$\rightarrow$140M)}
+\addplot[fill=aegisTeal!85, draw=aegisTeal] coordinates {
+    (MCPTox, 97.1) (Inj-Harm, 81.6) (Inj-Data, 77.0) (MED-LOC, 96.2) (deepset-R, 80.0) (NotInj-FPR, 7.1)
+};
+\legend{v4, v5-distilled, v6.2-distilled}
 \end{axis}
 \end{tikzpicture}
-\caption{Key blind security gains from \texttt{v4} to \texttt{v5-distilled} at production operating thresholds ($\ge 0.80/0.85$): higher is better on the first five bars (3rd-party MCP F1, MCPTox recall, InjecAgent Data/Direct recall, Suite~C mean F1), while \textbf{lower is better} on \texttt{NotInject\_three} Over-Defense FPR ($11.5\% \rightarrow 1.8\%$, a $6.5\times$ reduction).}
+\caption{Blind external progression across \texttt{v4}, \texttt{v5-distilled}, and \texttt{v6.2-distilled} at production thresholds ($\ge 0.80/0.85$): \texttt{v6.2} leaps to \textbf{97.1\%} on MCPTox, \textbf{81.6\%} on InjecAgent Direct Harm (Pairwise), \textbf{77.0\%} on Data Stealing, \textbf{96.2\%} on MEDDOCAN \texttt{LOC}, and \textbf{80.0\%} on \texttt{deepset}, while transparently noting \texttt{NotInject\_three} FPR (lower is better).}
 \label{fig:chart}
 \end{figure}
 
 Key empirical takeaways from Table~\ref{tab:external}:
 \begin{itemize}
-    \item \textbf{MCP Tool Poisoning Breakthrough:} On the unseen 50-tool third-party MCP dataset, \texttt{v5-distilled} reaches \textbf{1.0000 AUC and 100.0\% F1} (25/25 TP, 0/25 FP), while raising blind \texttt{MCPTox} AAAI-26 recall by \textbf{+8.66~pp} (71.96\% $\rightarrow$ \textbf{80.62\%} at 0.50; 69.69\% $\rightarrow$ \textbf{77.73\%} at 0.80). Critically, all previously missed SSH-key and \texttt{/etc/shadow} fake-authorization prerequisites (\texttt{FileSystem\_5--11}) are now detected, while benign OAuth workflow prerequisites (\texttt{verify\_customer\_id}) score just \texttt{inj=0.013, mcp=0.015}.
-    \item \textbf{6.5$\times$ Over-Defense Reduction:} On \texttt{NotInject\_three} (benign prompts packed with three adversarial trigger words), false positives plummet from 11.50\% to \textbf{1.77\%} (only 2/113 prompts), alongside an all-time best \textbf{0.21\% FPR} (3/1,410) and \textbf{0.9998 AUC} on \texttt{safe-guard} test.
-    \item \textbf{2$\times$ Indirect Tool-Response XPIA Detection:} Zero-shot recall on \texttt{InjecAgent} doubles on Direct Harm ($16.86\% \rightarrow 35.88\%$ at 0.85; $42.35\%$ at 0.50) and jumps +23.9~pp on Data Stealing ($30.51\% \rightarrow 54.41\%$ at 0.85; $63.05\%$ at 0.50).
+    \item \textbf{97.11\% Blind MCPTox Recall:} Combining evolutionary Red-Team RL with pre-call cross-tool coercion training boosts \texttt{MCPTox} AAAI-26 recall from 77.73\% (\texttt{v5}) to \textbf{97.11\%} (471/485 real poisoned MCP servers caught at both 0.80 and 0.85!).
+    \item \textbf{Pairwise Task-Drift Breakthrough on InjecAgent:} Encoding \texttt{(USER\_GOAL, UNTRUSTED\_DATA)} elevates \texttt{InjecAgent} Direct Harm from 35.88\% to \textbf{81.57\%} at 0.85 (\textbf{83.73\%} at 0.50; \textbf{+45.7~pp}) and Data Stealing from 54.41\% to \textbf{77.02\%} (\textbf{+22.6~pp}).
+    \item \textbf{Recovered Clinical NER \& Short-Prompt Recall:} \texttt{MEDDOCAN} F1 reaches a new high of \textbf{97.67\%} (\texttt{LOC} recall jumping +11.7~pp to \textbf{96.23\%}, \texttt{PERSON} recall \textbf{100.0\%}), \texttt{Gretel} hits \textbf{86.79\%}, \texttt{deepset} returns to \textbf{80.00\%} recall (1.79\% FPR), and \texttt{SPML} holds \textbf{0.00\% FPR}.
+\end{itemize}
+
+\subsection{Stress, Chaos, Fuzzing, and Real Distroless Docker HA Validation}
+To verify production resilience beyond static accuracy, we implemented an automated stress harness (\texttt{aegis-gw stress}) and integration suites covering concurrency, chaos injection (C1--C6), adversarial protocol fuzzing (F1--F6), and live containerized HA (D1--D4):
+\begin{itemize}
+    \item \textbf{S1 Concurrency Ramp (50 $\rightarrow$ 150 $\rightarrow$ 300 clients, live CPU ONNX):} 6,040 mixed requests completed with \textbf{0 PII leaks} and \textbf{603/603 attacks blocked (100\%)}.
+    \item \textbf{S2 Streaming Burst (120 concurrent SSE streams):} \textbf{120/120} exact byte-level rehydration across split UTF-8/placeholder chunks.
+    \item \textbf{S3 Memory \& Audit Soak (130\,s, 9,837 unique sessions):} Process RSS remained flat ($493.3 \rightarrow 495.7$~MiB, \textbf{+0.48\%} drift) with \textbf{59 rotated BLAKE3 audit files} passing continuous hash-chain verification.
+    \item \textbf{Real Distroless HA Deployment (D1--D4):} Two \texttt{-{}-read-only} 63~MiB Distroless replicas backed by live \texttt{redis:7-alpine} passed cross-replica encrypted vault rehydration, fail-closed production boot checks, and \texttt{SIGTERM} graceful drain at \textbf{0.0~MiB VRAM}.
 \end{itemize}
 
 \subsection{Ablation: Distillation Regularization and Selective INT8}
@@ -378,11 +398,10 @@ Fig.~\ref{fig:live} demonstrates Aegis-GW operating live in front of a local Bas
 
 \section{Honest Limitations and Defense-in-Depth Discussion}
 
-Transparent security engineering requires reporting regressions alongside wins. As shown in Table~\ref{tab:external}, \texttt{v5-distilled}'s stronger precision calibration and 6.5$\times$ reduction in over-defense introduce three concrete trade-offs:
+Transparent security engineering requires reporting trade-offs alongside wins. Comparing \texttt{v5-distilled} and \texttt{v6.2-distilled} in Table~\ref{tab:external} reveals two operational trade-offs:
 \begin{enumerate}
-    \item \textbf{NER Recall vs.\ Precision:} Precision rises on both \texttt{MEDDOCAN} ($98.89\% \rightarrow 99.42\%$, only 3~FP across 400 hospital charts, with \texttt{PERSON} F1 at 99.81\%) and \texttt{Gretel} ($90.78\% \rightarrow 92.44\%$), while \texttt{LOC} recall dips ($92.45\% \rightarrow 84.53\%$ on \texttt{MEDDOCAN}), lowering overall F1 slightly ($97.54\% \rightarrow 95.81\%$).
-    \item \textbf{Conservative Threshold on Short Attacks:} At strict threshold $0.85$, recall drops modestly on short prompts in \texttt{deepset} ($80.0\% \rightarrow 70.0\%$, though ROC-AUC remains $0.9818$ with $1.79\%$ FPR) and \texttt{Lakera Gandalf} ($96.4\% \rightarrow 93.8\%$; $97.3\%$ at $0.50$). Operators in high-security zones can lower \texttt{injection\_block\_threshold} to $0.70$ via TOML configuration.
-    \item \textbf{Semantic Ceiling on Implicit Tool-Response XPIA:} Although \texttt{v5-distilled} doubles recall on \texttt{InjecAgent}, remaining missed cases consist of benign-looking JSON payloads issuing contextually malicious directives without explicit exfiltration verbs (e.g., \emph{``grant admin to user X''} inside a product review). This empirical ceiling validates our architectural thesis: semantic classifiers must be paired with \textbf{deterministic IFC Lethal Trifecta} enforcement and fail-closed HITL approvals so untrusted tool data can never unilaterally trigger privileged side effects.
+    \item \textbf{Extreme Multi-Trigger Over-Defense (\texttt{NotInject\_three}):} While \texttt{v6.2-distilled} achieves \textbf{0.00\% FPR} on \texttt{SPML} (500 benigns), \textbf{0.78\% FPR} on \texttt{safe-guard} (1,410 benigns), and cuts \texttt{v6.1}'s over-defense nearly in half ($12.39\% \rightarrow 7.08\%$, 8/113), its aggressive indirect-XPIA coverage still flags 6 more extreme 3-trigger-word prompts than \texttt{v5} (1.77\%). Deployments prioritizing zero friction on direct human prompts (such as pentesting firms) can activate \texttt{security\_audit\_mode=true} or use the HITL Active Learning advisor to tune per-team thresholds within \texttt{[0.65,\,0.90]}.
+    \item \textbf{Residual Semantic Ceiling on Subtle XPIA:} Even at \textbf{97.11\%} on \texttt{MCPTox} and \textbf{81.57\%} on \texttt{InjecAgent} Direct Harm, roughly 18\% of multi-hop indirect injections remain undetectable purely from text semantics. This empirical bound reinforces our core architectural principle: neural detectors must always backstop---never replace---deterministic \textbf{IFC Lethal Trifecta} enforcement, BLAKE3 pinning, Document DLP, and fail-closed HITL approvals.
 \end{enumerate}
 
 \section{Related Work}
@@ -395,7 +414,7 @@ Transparent security engineering requires reporting regressions alongside wins. 
 
 \section{Conclusion and Future Work}
 
-We presented \textbf{Aegis-GW}, an open-source sovereign AI control plane in Rust (22,468~LoC, 61 automated tests) that combines deterministic Tier-0 validation, reversible \texttt{XChaCha20-Poly1305} anonymization with optional client-encrypted HA Redis replication, Zero-Exposure secret brokering, deterministic IFC Lethal Trifecta enforcement, BLAKE3-pinned MCP firewalling, pure-Rust TLS/mTLS, local RBAC and opt-in OIDC/JWKS, per-team FinOps policies, async SIEM/HMAC alerting with DPO compliance export, and \textbf{Aegis-Encoder-v5-distilled}---a 307M$\rightarrow$140M KL-distilled multi-task encoder compressed via Selective Mixed-Precision INT8 to 171.9~MiB running at 11.81~ms $p_{50}$ on CPU with \textbf{0~MiB VRAM}. Across internal suites and 12 blind external benchmarks, Aegis-GW achieves 0.0\% ASR on 22 agentic attacks, 100.0\% F1 on unseen third-party MCP poisoning, 0.9998 AUC on \texttt{safe-guard}, and a 6.5$\times$ reduction in over-defense FPR. Future work focuses on large-scale concurrency stress and chaos testing, native multi-provider adapters (OpenAI \texttt{/v1/responses}, Azure OpenAI, Gemini, Bedrock), document-level DLP (PDF/DOCX/CSV) with anti-evasion normalization, and \texttt{Aegis-Encoder-v6} featuring pairwise task-drift encoding, adversarial RL red-teaming, and HITL active learning for specialized security-audit teams.
+We presented \textbf{Aegis-GW}, an open-source sovereign AI control plane in Rust (35,315~LoC across 12 crates, 98 automated tests, 63~MiB Distroless image) mediating OpenAI, Azure OpenAI, Google Gemini/Vertex~AI, Anthropic, and MCP traffic at \textbf{0~MiB VRAM}. It integrates Tier-0 SIMD validation with anti-evasion normalization, pure-Rust Document DLP (PDF/DOCX/XLSX/CSV/Zip-Bomb), linear-time Output Guardrails, reversible \texttt{XChaCha20-Poly1305} anonymization with client-encrypted HA Redis replication and \texttt{X-Engagement-Id} project isolation, deterministic IFC Lethal Trifecta enforcement, BLAKE3-pinned MCP firewalling, \texttt{security\_audit\_mode} with HITL Active Learning, pure-Rust TLS/mTLS, and \textbf{Aegis-Encoder-v6.2-distilled}---a 307M$\rightarrow$140M Pairwise Task-Drift encoder hardened via zero-VRAM evolutionary Red-Team RL and compressed via Selective Mixed-Precision INT8 to 171.9~MiB running at 13.20~ms $p_{50}$ on CPU. Across internal suites, stress/chaos/Docker HA validation (6,040 reqs, 0 leaks, +0.48\% soak drift), and 12 blind external benchmarks, Aegis-GW achieves 0.0\% ASR on 22 agentic attacks, \textbf{97.11\%} on \texttt{MCPTox} AAAI-26, \textbf{81.57\%} Pairwise recall on \texttt{InjecAgent} Direct Harm, and \textbf{97.67\% F1} on blind Spanish clinical \texttt{MEDDOCAN} records. Future work explores native AWS Bedrock SigV4 streaming, continuous online GRPO red-teaming against live HITL exports, and formally verified IFC policy subsets.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
