@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-test-and-lint:
+    name: Rust Tests, Clippy & Config Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run full workspace tests (98+ tests)
+        run: cargo test --workspace
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets
+
+      - name: Validate dev and production config templates
+        run: |
+          cargo run --bin aegis-gw -- check-config -c config/aegis-gw.example.toml
+          cargo run --bin aegis-gw -- check-config -c config/aegis-gw.production.example.toml
+
+  docker-distroless:
+    name: Build 63 MiB Distroless Container
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Distroless image (nonroot, zero OpenSSL)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: aegis-gw:ci
+      - name: Verify binary inside Distroless container
+        run: docker run --rm --read-only aegis-gw:ci --version

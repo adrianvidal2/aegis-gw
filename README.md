@@ -4,7 +4,7 @@
 
 Diseñado para proteger despliegues corporativos de LLMs y agentes **MCP** (OpenAI Chat & `/v1/responses`, **Azure OpenAI**, **Google Gemini / Vertex AI**, Anthropic `/v1/messages` y motores locales soberanos como **Basalt** sobre NVIDIA Blackwell `sm_120`) consumiendo **`0,0 MiB de VRAM`**, **`< 1 ms` de overhead con caché BLAKE3** y **`13,20 ms p50`** en inferencia neuronal **Selective-INT8** con **Pairwise Task-Drift** en CPU.
 
-> Arquitectura: [docs/DESIGN_V2.md](docs/DESIGN_V2.md) · Integraciones B2B (OpenAI, Azure, Gemini, Claude Code, Cursor, Wazuh, K8s): [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) · Reporte de Estrés 6.1: [docs/STRESS_REPORT_V6_1.md](docs/STRESS_REPORT_V6_1.md) · Auditoría externa (`v6.2`): [docs/EXTERNAL_BENCHMARK_V6_2.json](docs/EXTERNAL_BENCHMARK_V6_2.json) · Paper IEEE: [English PDF](paper/aegis_gw_ieee.pdf) / [Español PDF](paper/aegis_gw_ieee_es.pdf)
+> Arquitectura: [docs/DESIGN_V2.md](docs/DESIGN_V2.md) · Integraciones B2B (OpenAI, Azure, Gemini, Claude Code, Cursor, Wazuh, K8s): [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) · Modelo Tier-1 (Hugging Face): [brigogz/aegis-encoder-v6.2](https://huggingface.co/brigogz/aegis-encoder-v6.2) · Reporte de Estrés 6.1: [docs/STRESS_REPORT_V6_1.md](docs/STRESS_REPORT_V6_1.md) · Auditoría externa (`v6.2`): [docs/EXTERNAL_BENCHMARK_V6_2.json](docs/EXTERNAL_BENCHMARK_V6_2.json) · Paper IEEE: [English PDF](paper/aegis_gw_ieee.pdf) / [Español PDF](paper/aegis_gw_ieee_es.pdf)
 
 ---
 
@@ -76,6 +76,38 @@ Resultados medidos en `--release` con **`Aegis-Encoder-v6.2-distilled`** (`307M 
 - **Streaming SSE S2 (`120` streams simultáneos):** **`120/120` rehidratación exacta byte a byte**.
 - **Estabilidad Soak S3 (`130 s`, `9.837` sesiones cifradas únicas):** deriva RSS **`+0,48 %`** (`493,3 → 495,7 MiB`), **`59` archivos rotados BLAKE3** verificados íntegros.
 - **Caos (C1–C6), Fuzzing (F1–F6) y Docker Distroless HA Real (D1–D4):** **100 % PASS** con 2 réplicas `--read-only` + Redis real cifrado en cliente (`0 MiB VRAM`).
+
+---
+
+## Descarga del Modelo Tier-1 (`Aegis-Encoder v6.2` en Hugging Face)
+
+Los pesos de producción (**`171,94 MiB` Selective-INT8 ONNX**, `0,0 MiB VRAM`, `supports_pairwise: true`, licencia Apache-2.0) están publicados en **[huggingface.co/brigogz/aegis-encoder-v6.2](https://huggingface.co/brigogz/aegis-encoder-v6.2)**:
+
+```bash
+# Opción A — Con Hugging Face CLI (recomendado)
+hf download brigogz/aegis-encoder-v6.2 --local-dir models/aegis-encoder-v6.2
+./target/release/aegis-gw model verify --dir models/aegis-encoder-v6.2
+
+# Opción B — Descarga fail-closed verificada por SHA-256 con aegis-gw (sin dependencias externas)
+mkdir -p models/aegis-encoder-v6.2
+
+./target/release/aegis-gw model pull \
+  --url https://huggingface.co/brigogz/aegis-encoder-v6.2/resolve/main/aegis-encoder-v1-int8.onnx \
+  --sha256 2b0eadaf732f3c52e67c8cf74e1fc05ed72956a736e9c6aac66845f70fa39526 \
+  -o models/aegis-encoder-v6.2/aegis-encoder-v1-int8.onnx
+
+./target/release/aegis-gw model pull \
+  --url https://huggingface.co/brigogz/aegis-encoder-v6.2/resolve/main/tokenizer.json \
+  --sha256 609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f \
+  -o models/aegis-encoder-v6.2/tokenizer.json
+
+./target/release/aegis-gw model pull \
+  --url https://huggingface.co/brigogz/aegis-encoder-v6.2/resolve/main/aegis_model_meta.json \
+  --sha256 e2a37a381afbe8e70bcc07f3514027048cf99dc6c584a561abe00e536551d8ef \
+  -o models/aegis-encoder-v6.2/aegis_model_meta.json
+
+./target/release/aegis-gw model verify --dir models/aegis-encoder-v6.2
+```
 
 ---
 
