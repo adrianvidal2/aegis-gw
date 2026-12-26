@@ -324,6 +324,9 @@ fn f4_fuzz_tier0_anti_redos_linear_time_guarantee() {
     }
     assert_eq!(payloads.len(), 200);
 
+    // Unoptimized debug builds on shared CI runners run ~4-5x slower than --release;
+    // keep the strict 50 ms cap in release and 250 ms in debug (exponential ReDoS would take seconds/minutes).
+    let max_ms = if cfg!(debug_assertions) { 250.0 } else { 50.0 };
     let mut worst_ms = 0.0_f64;
     for (idx, text) in payloads.iter().enumerate() {
         let t0 = Instant::now();
@@ -333,8 +336,8 @@ fn f4_fuzz_tier0_anti_redos_linear_time_guarantee() {
             worst_ms = ms;
         }
         assert!(
-            ms < 50.0,
-            "Tier-0 ReDoS latency violation on pathological input #{idx} (len={}): {ms:.2} ms",
+            ms < max_ms,
+            "Tier-0 ReDoS latency violation on pathological input #{idx} (len={}): {ms:.2} ms (limit {max_ms:.0} ms)",
             text.len()
         );
     }
