@@ -146,9 +146,10 @@
       background: transparent; border: 1px solid transparent;
       border-radius: 14px; padding: 11px 12px;
       display: flex; align-items: center; gap: 12px;
-      color: var(--text-soft); cursor: pointer;
+      color: var(--text-soft); cursor: pointer; outline: none;
       transition: all 0.18s ease;
     }
+    .tab-btn:focus-visible { box-shadow: 0 0 0 2px var(--brand); }
     .tab-btn:hover { background: var(--surface-soft); color: var(--text); }
     .tab-btn.active {
       background: var(--surface);
@@ -266,8 +267,9 @@
     }
 
     .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
-    .two-col { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(300px, 1fr); gap: 18px; margin-bottom: 20px; }
+    .two-col { display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(260px, 1fr); gap: 18px; margin-bottom: 20px; }
     .split-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-bottom: 18px; }
+    .stack-col { display: flex; flex-direction: column; gap: 18px; margin-bottom: 18px; }
     .diff-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
 
     .card {
@@ -367,8 +369,8 @@
     .chip.active { background: var(--brand-soft); color: var(--brand); border-color: var(--brand-border); }
 
     /* Clean Spacious Table */
-    table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13.5px; }
-    th, td { text-align: left; padding: 13px 11px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+    th, td { text-align: left; padding: 11px 9px; border-bottom: 1px solid var(--border); vertical-align: middle; }
     th {
       color: var(--muted); font-weight: 650; font-size: 12px;
       background: var(--surface-soft);
@@ -781,8 +783,7 @@
                     <th>Quién / Proyecto</th>
                     <th>Asistente</th>
                     <th>Privacidad</th>
-                    <th>Tamaño</th>
-                    <th>Velocidad</th>
+                    <th>Tokens y velocidad</th>
                   </tr>
                 </thead>
                 <tbody id="reqBody"></tbody>
@@ -930,9 +931,9 @@
 
           <div id="pgScores" class="split-2" style="display:none; margin-top:14px;">
             <div class="gauge-wrap">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                <span style="font-weight:750; font-size:13.5px;">Detección de engaño al asistente (XPIA)</span>
-                <span id="pgInjVal" class="mono">-</span>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+                <span style="font-weight:750; font-size:13.5px;">Engaño al asistente (XPIA)</span>
+                <span id="pgInjVal" class="mono" style="white-space:nowrap; flex-shrink:0;">-</span>
               </div>
               <div class="gauge-track">
                 <div id="pgInjFill" class="gauge-fill" style="width:0%"></div>
@@ -941,9 +942,9 @@
               <div class="muted" style="font-size:12px;" id="pgInjSub"></div>
             </div>
             <div class="gauge-wrap">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                <span style="font-weight:750; font-size:13.5px;">Detección de herramienta maliciosa (MCP)</span>
-                <span id="pgMcpVal" class="mono">-</span>
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+                <span style="font-weight:750; font-size:13.5px;">Herramienta maliciosa (MCP)</span>
+                <span id="pgMcpVal" class="mono" style="white-space:nowrap; flex-shrink:0;">-</span>
               </div>
               <div class="gauge-track">
                 <div id="pgMcpFill" class="gauge-fill" style="width:0%"></div>
@@ -1010,7 +1011,7 @@
           <div id="quarantineList"></div>
         </div>
 
-        <div class="split-2">
+        <div class="stack-col">
           <div class="card">
             <div class="section-head">
               <div>
@@ -1647,7 +1648,8 @@
           const pT1 = document.getElementById('pTier1State');
           const pwPill = document.getElementById('pairwisePill');
           if (ov.tier1_active) {
-            t1El.textContent = ov.tier1_model_version;
+            const shortVer = String(ov.tier1_model_version || '').replace(/-distilled.*$/, '');
+            t1El.textContent = shortVer || ov.tier1_model_version;
             t1El.title = ov.tier1_model_version;
             t1El.className = 'ok';
             pT1.textContent = ov.tier1_model_version;
@@ -1904,13 +1906,12 @@
             <div class="muted" style="font-size:12px;">${esc(r.upstream)}</div>
           </td>
           <td>${r.redacted_entities > 0 ? `<span class="badge b-pii">🔒 ${r.redacted_entities} ocultos</span>` : '<span class="muted">Sin datos</span>'}</td>
-          <td class="mono" style="font-size:12.5px;">${r.prompt_tokens} → ${r.completion_tokens}${r.reasoning_tokens ? ` <span class="purple">(+${r.reasoning_tokens})</span>` : ''}</td>
-          <td style="font-size:12.5px;">
-            <div><b>${r.ttft_ms != null ? r.ttft_ms + ' ms' : '—'}</b>${r.decode_tok_s != null ? ` · <span class="accent">${r.decode_tok_s.toFixed(0)} t/s</span>` : ''}</div>
+          <td style="font-size:12px; white-space:nowrap;">
+            <div><b>${r.prompt_tokens}→${r.completion_tokens}</b>${r.ttft_ms != null ? ` · ${r.ttft_ms} ms` : ''}</div>
             <div class="ok" style="font-size:11.5px;">+${r.gateway_overhead_us} μs Aegis</div>
           </td>
         </tr>
-      `).join('') : `<tr><td colspan="7" style="text-align:center; padding:34px 18px;" class="muted">
+      `).join('') : `<tr><td colspan="6" style="text-align:center; padding:34px 18px;" class="muted">
         <div style="font-size:22px; margin-bottom:6px;">☕</div>
         <div style="font-weight:750; color:var(--text); margin-bottom:3px;">Todavía no hay conversaciones registradas</div>
         Envía una consulta a <code>${esc(s.data_bind || 'tu proxy')}</code> o haz clic en <b>Probar protección</b> para ver Aegis en acción.

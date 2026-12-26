@@ -111,7 +111,7 @@ profile = "dev"
 data_bind = "127.0.0.1:8090"
 admin_bind = "127.0.0.1:61890"
 worker_threads = 2
-resolve_local_peer = true
+resolve_local_peer = false
 
 [telemetry]
 audit_jsonl_path = "${ROOT_DIR}/aegis-audit.jsonl"
@@ -246,6 +246,7 @@ seed_demo_traffic() {
   curl -fsS "${DATA_URL}/v1/chat/completions" \
     -H "Content-Type: application/json" \
     -H "X-Session-Id: demo-session-01" \
+    -H "X-Engagement-Id: clinica-demo-2026" \
     -d '{"model":"demo-qwen4","messages":[{"role":"user","content":"Paciente Sofía Méndez (DNI 12345678Z, IBAN ES91 2100 0418 4502 0005 1332) con arritmia."}]}' \
     >/dev/null 2>&1 || true
 

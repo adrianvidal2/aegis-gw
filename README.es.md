@@ -23,23 +23,40 @@ Diseñado para proteger despliegues corporativos de LLMs y agentes **MCP** (Open
 
 ---
 
-## Capturas en Vivo (Basalt `qwen4` @ 126.8 tok/s + `Aegis-Encoder` @ 0.0 MiB VRAM)
+## Recorrido en Vivo (`v1.0.0-rc.1` · `Aegis-Encoder v6.2` · `0,0 MiB VRAM`)
 
-### Consola Web & Inspector Diff Lado a Lado (`/_ui`)
-Anonimización reversible fusionando **Tier-0** (`dni_mod23`, `iban_mod97`) + **Tier-1 ONNX** (`PERSON`, `ORG`, `LOC`, `HEALTH` Art. 9 RGPD), rehidratación transparente en respuesta y razonamiento, y bloqueo inmediato de ataques *prompt injection*.
+<p align="center">
+  <img src="docs/assets/aegis-v1-demo.gif" alt="Recorrido interactivo Consola Web Aegis-GW v1.0.0-rc.1" width="100%" />
+</p>
 
-![Consola Web SOC e Inspector Diff Lado a Lado](docs/assets/aegis-web-diff-live.jpg)
+> Vídeo en alta resolución (`1200×860`, 891 KB H.264): [docs/assets/aegis-v1-demo.mp4](docs/assets/aegis-v1-demo.mp4) — prueba esta misma demo en local con `./scripts/start_aegis.sh --demo --web --open`.
 
-### Monitor TUI Interactivo (`aegis-gw top`) con Cola HITL en Directo
-Telemetría en vivo (`tok/s`, TTFT, caché BLAKE3, atribución Linux `/proc`, postura IFC/MCP) y aprobación/denegación *Human-in-the-Loop* desde terminal con `[a]`/`[d]`.
+### Inspector Visual de Privacidad (`/_ui`) — Qué escribe el usuario vs. qué sale hacia la IA
+![Inspector Visual de Privacidad Lado a Lado](docs/assets/aegis-v1-diff-privacy.png)
 
-![Monitor TUI interactivo aegis-gw top](docs/assets/aegis-tui-live.jpg)
+### Playground Interactivo — Anonimización Clínica RGPD Art. 9 y Bloqueo de Ataques XPIA / MCP
+<table>
+  <tr>
+    <td><img src="docs/assets/aegis-v1-playground-pii.png" alt="Playground PII y RGPD Art. 9" /></td>
+    <td><img src="docs/assets/aegis-v1-playground-xpia.png" alt="Bloqueo de Prompt Injection XPIA y MCP" /></td>
+  </tr>
+</table>
 
-### Postura de Seguridad & Bloqueo Instantáneo de Prompt Injection (`HTTP 403`)
+### Cola HITL *Fail-Closed* & Firewall Cognitivo MCP (Cuarentena anti Rug-Pull + BLAKE3)
+<table>
+  <tr>
+    <td><img src="docs/assets/aegis-v1-hitl-queue.png" alt="Cola HITL en vivo" /></td>
+    <td><img src="docs/assets/aegis-v1-mcp-firewall.png" alt="Firewall MCP y Cuarentena Rug-Pull" /></td>
+  </tr>
+</table>
 
-![Postura de seguridad Control Plane](docs/assets/aegis-web-overview.jpg)
-
-![Bloqueo HTTP 403 de Prompt Injection por Tier-1 ONNX](docs/assets/aegis-xpia-block.jpg)
+### Modo Noche Cálido (`/_ui`) & Monitor TUI Interactivo (`aegis-gw top`)
+<table>
+  <tr>
+    <td><img src="docs/assets/aegis-v1-overview-dark.png" alt="Consola Web Aegis-GW Modo Noche" /></td>
+    <td><img src="docs/assets/aegis-tui-live.jpg" alt="Monitor TUI interactivo aegis-gw top" /></td>
+  </tr>
+</table>
 
 ---
 

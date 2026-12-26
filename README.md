@@ -28,6 +28,16 @@ It anonymizes PII & secrets reversibly before prompts leave your perimeter, bloc
 
 ---
 
+## Interactive Walkthrough (`v1.0.0-rc.1` · `Aegis-Encoder v6.2` · `0.0 MiB VRAM`)
+
+<p align="center">
+  <img src="docs/assets/aegis-v1-demo.gif" alt="Aegis-GW v1.0.0-rc.1 Interactive Web Console Walkthrough" width="100%" />
+</p>
+
+> Full-resolution video (`1200×860`, 891 KB H.264): [docs/assets/aegis-v1-demo.mp4](docs/assets/aegis-v1-demo.mp4) — run this exact live demo locally in one command with `./scripts/start_aegis.sh --demo --web --open`.
+
+---
+
 ## Architecture Overview
 
 ```mermaid
@@ -133,14 +143,42 @@ Measured in `--release` with **`Aegis-Encoder-v6.2-distilled`** (`307M → 140M`
 
 ---
 
-## Live Screenshots
+## Live Screenshots (`v1.0.0-rc.1` Air-Gapped Web Console & Terminal TUI)
 
-### Side-by-Side Reversible Privacy Diff (`/_ui`) & Interactive Terminal TUI (`aegis-gw top`)
-![Web Console Side-by-Side Diff](docs/assets/aegis-web-diff-live.jpg)
-![Interactive Terminal TUI aegis-gw top](docs/assets/aegis-tui-live.jpg)
+### Reversible Privacy Diff (`/_ui`) — What the User Types vs. What Leaves Your Perimeter
+![Reversible Privacy Side-by-Side Diff](docs/assets/aegis-v1-diff-privacy.png)
 
-### Instant Prompt Injection Blocking (`HTTP 403`)
-![HTTP 403 Prompt Injection Block](docs/assets/aegis-xpia-block.jpg)
+### Unified Playground — Clinical PII Redaction & Instant XPIA / MCP Attack Blocking
+<table>
+  <tr>
+    <td><img src="docs/assets/aegis-v1-playground-pii.png" alt="Playground PII & GDPR Art. 9 Redaction" /></td>
+    <td><img src="docs/assets/aegis-v1-playground-xpia.png" alt="Playground XPIA & MCP Attack Blocked" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>PII + GDPR Art. 9 Redaction:</b> 8 entities masked &amp; restored in ~31 ms CPU (0 MiB VRAM)</sub></td>
+    <td align="center"><sub><b>Indirect Prompt Injection Blocked:</b> 99.0% XPIA / 98.7% MCP risk caught before upstream</sub></td>
+  </tr>
+</table>
+
+### Human-in-the-Loop (HITL) Approval Queue & Cognitive MCP Firewall (Anti Rug-Pull Quarantine)
+<table>
+  <tr>
+    <td><img src="docs/assets/aegis-v1-hitl-queue.png" alt="Fail-Closed HITL Approval Queue" /></td>
+    <td><img src="docs/assets/aegis-v1-mcp-firewall.png" alt="MCP Firewall Rug-Pull Quarantine & BLAKE3 Pinning" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Fail-Closed HITL Queue:</b> Live countdown, audit note &amp; opt-in Active Learning labels</sub></td>
+    <td align="center"><sub><b>MCP Firewall:</b> Automatic Rug-Pull quarantine + BLAKE3 cryptographic tool pinning</sub></td>
+  </tr>
+</table>
+
+### Warm Dark Mode (`/_ui`) & Interactive Terminal TUI (`aegis-gw top`)
+<table>
+  <tr>
+    <td><img src="docs/assets/aegis-v1-overview-dark.png" alt="Aegis-GW Warm Dark Mode" /></td>
+    <td><img src="docs/assets/aegis-tui-live.jpg" alt="Interactive Terminal TUI aegis-gw top" /></td>
+  </tr>
+</table>
 
 ---
 
