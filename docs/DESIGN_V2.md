@@ -356,8 +356,8 @@ Ninguna fase empieza hasta que la anterior supera su criterio verificable:
 
 ---
 
-## 10. Decisiones Abiertas para Validar Contigo Antes de Pasar a Fase 0
+## 10. Decisiones de Arquitectura Consolidadas (`v1.0.0-rc.1`)
 
-1. **Orden de ataque entre Fase 1/2 (B2B + MCP) y Fase 3 (Entreno Deep-Tech):** ¿Te encaja construir primero `aegis-policy` + `aegis-mcp` (te da una demo espectacular y producto vendible en ~4–5 semanas) y acto seguido entrenar `aegis-tier1` en tu Blackwell, o prefieres arrancar por el entreno del modelo primero?
-2. **Backbone inicial de `aegis-tier1`:** ¿Validamos arrancar con **`EuroBERT-210m`** (máxima precisión en español/idiomas europeos) o prefieres comparar en pequeño **EuroBERT-210m vs. mmBERT-small** antes de congelar arquitectura?
-3. **Ubicación oficial del diseño en tu repo:** Cuando apruebes o ajustemos este diseño, ¿quieres que inicialicemos Git en `/home/adrianvidallorenzo/proxectos/CIBER` y guardemos la especificación en `docs/DESIGN_V2.md` como documento vivo de referencia?
+1. **Secuencia ejecutada:** Fases 1–2 (`aegis-policy` + `aegis-mcp` + Control Plane) seguidas del entrenamiento y destilación de `aegis-tier1` (`Aegis-Encoder-v6.2-distilled`, 140M Selective-INT8 en CPU, 0,0 MiB VRAM), endurecimiento empresarial (Fase 5) y suite multiprovedor + DLP + estrés + RL/Pairwise (Fase 6).
+2. **Backbone seleccionado para `aegis-tier1`:** `mmBERT-base` (307M) como Teacher multi-tarea destilado a **`mmBERT-small` (140M)** Selective-INT8 (`171,94 MiB`, `13,20 ms` p50 CPU).
+3. **Documento vivo:** Esta especificación se mantiene en `docs/DESIGN_V2.md` junto a los reportes reproducibles en `docs/` y los papers IEEE en `paper/`.
