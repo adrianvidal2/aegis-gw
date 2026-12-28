@@ -9,3 +9,4 @@ training/checkpoints/
 training/data/
 training/__pycache__/
 models/
+publicaciones/

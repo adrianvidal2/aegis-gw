@@ -87,9 +87,9 @@ custom_terms = []
 # --- Motor Semántico Neuronal Tier-1 (ONNX INT8 en CPU, 0 MiB VRAM, entrenado en training/) ---
 [semantic]
 enabled = false
-model_path = "models/aegis-encoder-v6.2/aegis-encoder-v1-int8.onnx"
-tokenizer_path = "models/aegis-encoder-v6.2/tokenizer.json"
-meta_path = "models/aegis-encoder-v6.2/aegis_model_meta.json"
+model_path = "models/aegis-encoder-v6.3/aegis-encoder-v1-int8.onnx"
+tokenizer_path = "models/aegis-encoder-v6.3/tokenizer.json"
+meta_path = "models/aegis-encoder-v6.3/aegis_model_meta.json"
 execution_provider = "cpu"
 intra_op_threads = 3                 # Acotado para convivir con --pool-workers 13 de Basalt
 max_concurrent_inferences = 2

@@ -9,9 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Highlights
 - **Sovereign Zero-VRAM AI Control Plane** in pure Rust (`35,315 LoC`, `12` crates, **98/98 tests**, **63 MiB** Distroless nonroot container, zero OpenSSL).
 - **Native Multi-Provider Data Plane (`:8090`):** OpenAI (`/v1/chat/completions`, `/v1/responses`, `/v1/files`), Microsoft Azure OpenAI (`/openai/deployments/{deployment}/*`), Google Gemini / Vertex AI (`/v1beta/models/*:generateContent` & `:streamGenerateContent`), Anthropic (`/v1/messages`), and Cognitive MCP Firewall (Streamable HTTP `/mcp/{server_id}` + STDIO `aegis-gw mcp-wrap`).
-- **Aegis-Encoder-v6.2-distilled (`0.0 MiB VRAM`, `13.20 ms` CPU $p_{50}$, `171.9 MiB` Selective-INT8, published at [brigogz/aegis-encoder-v6.2](https://huggingface.co/brigogz/aegis-encoder-v6.2)):**
+- **Aegis-Encoder-v6.3-distilled (`0.0 MiB VRAM`, `12.85 ms` CPU $p_{50}$, `171.9 MiB` Selective-INT8, published at [brigogz/aegis-encoder-v6.3](https://huggingface.co/brigogz/aegis-encoder-v6.3)):**
   - Native backward-compatible **Pairwise Task-Drift** (`USER_GOAL` vs. `UNTRUSTED_DATA`) with segment-1 NER isolation.
-  - Zero-VRAM evolutionary Red-Team RL mining + causal separation (`97.11%` blind `MCPTox` AAAI-26, `81.57%` Pairwise `InjecAgent` Direct Harm, `77.02%` Data Stealing, `97.67%` F1 `MEDDOCAN` ES clinical NER, `0.00%` FPR `SPML`, `0.0%` ASR / `100.0%` BUR on `AegisBench-ES/MCP`).
+  - Zero-VRAM evolutionary Red-Team RL mining + compositional multi-trigger causal separation (`98.71%` Single / `98.53%` Pairwise blind `InjecAgent` Data Stealing, `90.39%` Pairwise Direct Harm, `3.54%` FPR on `NotInject_three` [-50% vs v6.2], `98.02%` F1 `MEDDOCAN` ES clinical NER, `0.9993` AUC / `0.57%` FPR `safe-guard`, `99.11%` `Lakera Gandalf`, `92.58%` `MCPTox` AAAI-26, `0.00%` FPR `SPML`, `0.0%` ASR / `100.0%` BUR on `AegisBench-ES/MCP`).
 - **Pure-Rust Document DLP (`aegis-dlp`), Anti-Evasion & Output Guardrails:**
   - PDF text + `/Info` metadata, DOCX/XLSX/PPTX XML with anti-Zip-Bomb limits, CSV/JSON bulk limits, fail-closed unreadable attachment blocking in production.
   - $O(n)$ homoglyph/fullwidth/Base64/URL anti-evasion, Markdown image exfiltration scrubbing (JSON & split SSE), and novel secret leak redaction.
