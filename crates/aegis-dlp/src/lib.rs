@@ -1,3 +1,5 @@
+pub mod vision;
+
 use std::io::{Cursor, Read};
 
 use aegis_core::{
@@ -9,6 +11,11 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
+
+pub use vision::{
+    ImageFormat, ImageInspection, ImageOcrEngine, NoopOcrEngine, VisionDlpVerdict,
+    detect_image_format, evaluate_image_dlp, inspect_image_structure,
+};
 
 const MAX_EXTRACTED_CHARS: usize = 512 * 1024;
 
@@ -527,20 +534,18 @@ pub async fn evaluate_document_dlp(
             };
         }
 
-        if semantic.is_active() {
-            if let Ok(rep) = semantic.analyze(&combined, &spans).await {
-                if rep.injection_score >= injection_threshold
-                    || rep.tool_poisoning_score >= injection_threshold
-                {
-                    return DlpVerdict::Block {
-                        rule: "dlp:document_xpia",
-                        reason: format!(
-                            "Tier-1 detected indirect prompt injection inside {:?} attachment (inj={:.2}, mcp={:.2})",
-                            extracted.format, rep.injection_score, rep.tool_poisoning_score
-                        ),
-                    };
-                }
-            }
+        if semantic.is_active()
+            && let Ok(rep) = semantic.analyze(&combined, &spans).await
+            && (rep.injection_score >= injection_threshold
+                || rep.tool_poisoning_score >= injection_threshold)
+        {
+            return DlpVerdict::Block {
+                rule: "dlp:document_xpia",
+                reason: format!(
+                    "Tier-1 detected indirect prompt injection inside {:?} attachment (inj={:.2}, mcp={:.2})",
+                    extracted.format, rep.injection_score, rep.tool_poisoning_score
+                ),
+            };
         }
     }
 

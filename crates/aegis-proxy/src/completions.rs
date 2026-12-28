@@ -1005,6 +1005,41 @@ async fn anonymize_messages_payload(
                                 verdict.decision.rule().unwrap_or("policy").to_string(),
                                 verdict.decision.reason().unwrap_or("blocked").to_string(),
                             ));
+                        } else if policy_block.is_none()
+                            && state.semantic.is_active()
+                            && state.policy.config().multi_turn.enabled
+                            && analysis.injection_score
+                                >= state.policy.config().multi_turn.split_payload_tier1_trigger
+                            && analysis.injection_score
+                                < state.policy.config().injection_block_threshold
+                            && let Some(joined_win) =
+                                state.policy.multi_turn_joined_window(session_id)
+                            && let Ok(win_sem) = state.semantic.analyze(&joined_win, &[]).await
+                            && win_sem.injection_score
+                                >= state.policy.config().injection_block_threshold
+                        {
+                            let is_tool = role.eq_ignore_ascii_case("tool")
+                                || role.eq_ignore_ascii_case("tool_result");
+                            if !is_tool && team_policy.is_some_and(|tp| tp.security_audit_mode) {
+                                state.telemetry.push_event(
+                                    EventLevel::Policy,
+                                    None,
+                                    format!(
+                                        "AUDIT_ONLY [audit_mode:ifc:split_payload_injection]: joined window score {:.2}",
+                                        win_sem.injection_score
+                                    ),
+                                );
+                            } else {
+                                policy_block = Some((
+                                    "BLOCKED".to_string(),
+                                    "ifc:split_payload_injection".to_string(),
+                                    format!(
+                                        "multi-turn joined window injection score {:.2} >= threshold {:.2}",
+                                        win_sem.injection_score,
+                                        state.policy.config().injection_block_threshold
+                                    ),
+                                ));
+                            }
                         }
 
                         if !analysis.spans.is_empty() {

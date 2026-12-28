@@ -303,12 +303,52 @@ pub struct McpServerConfig {
     /// Allowed URL hostnames for egress arguments sent to this server (empty = apply SSRF block only).
     #[serde(default)]
     pub allowed_egress_hosts: Vec<String>,
+    /// Deterministic per-tool / per-argument guardrail policies (e.g. `sql_read_only`, branch denylists).
+    #[serde(default)]
+    pub tool_arg_policies: BTreeMap<String, ToolArgPolicy>,
     #[serde(default)]
     pub api_key: Option<String>,
     #[serde(default)]
     pub api_key_env: Option<String>,
     #[serde(default = "default_mcp_timeout_ms")]
     pub request_timeout_ms: u64,
+}
+
+/// Deterministic argument-level policy rule for a specific MCP tool parameter (dot-path key).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ToolArgRule {
+    /// Exact allowlist of permitted string values (case-insensitive). Empty = unrestricted.
+    #[serde(default)]
+    pub allowed_values: Vec<String>,
+    /// Exact denylist of forbidden string values (case-insensitive), e.g. `["main", "master"]`.
+    #[serde(default)]
+    pub denied_values: Vec<String>,
+    /// Forbidden substrings (case-insensitive), e.g. `["--force", "-f", "rm -rf"]`.
+    #[serde(default)]
+    pub denied_substrings: Vec<String>,
+    /// Required prefixes (e.g. `["/workspace/", "/docs/"]`). Empty = unrestricted.
+    #[serde(default)]
+    pub allowed_prefixes: Vec<String>,
+    /// Maximum allowed character/byte length of the string value.
+    #[serde(default)]
+    pub max_length: Option<usize>,
+    /// Pure-Rust SQL read-only lexer check (allows SELECT/WITH/EXPLAIN/SHOW; blocks DML/DDL/multi-statement).
+    #[serde(default)]
+    pub sql_read_only: bool,
+    /// Escalate violations of this argument rule to HITL instead of immediate Deny.
+    #[serde(default)]
+    pub require_hitl_on_violation: bool,
+}
+
+/// Per-tool container of deterministic argument policies inside `[mcp.servers.<id>.tool_arg_policies.<tool>]`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ToolArgPolicy {
+    /// Map of JSON argument path (e.g. `"query"` or `"options.branch"`) to deterministic rule.
+    #[serde(default)]
+    pub args: BTreeMap<String, ToolArgRule>,
+    /// Default escalation mode when any rule in this tool policy is violated.
+    #[serde(default)]
+    pub require_hitl_on_violation: bool,
 }
 
 fn default_untrusted_integrity() -> IntegrityLevel {
@@ -331,6 +371,7 @@ impl Default for McpServerConfig {
             denied_tools: Vec::new(),
             require_hitl_tools: Vec::new(),
             allowed_egress_hosts: Vec::new(),
+            tool_arg_policies: BTreeMap::new(),
             api_key: None,
             api_key_env: None,
             request_timeout_ms: default_mcp_timeout_ms(),
@@ -387,6 +428,71 @@ pub struct PolicyConfig {
     /// Output Guardrails (anti Markdown image exfiltration + novel secret leak scrubbing).
     #[serde(default)]
     pub output_guard: OutputGuardConfig,
+    /// Multi-turn conversational defense (Crescendo leaky-bucket risk accumulator & Split-Payload window).
+    #[serde(default)]
+    pub multi_turn: MultiTurnConfig,
+}
+
+/// Multi-turn conversational security configuration (Crescendo & Split-Payload detection).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiTurnConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Maximum recent turns kept in the bounded sliding window per session (default 6).
+    #[serde(default = "default_multi_turn_window")]
+    pub window_turns: usize,
+    /// Maximum characters stored per turn fragment (default 512).
+    #[serde(default = "default_multi_turn_max_chars")]
+    pub max_chars_per_turn: usize,
+    /// Benign score floor below which turns contribute 0.0 cumulative risk (default 0.25).
+    #[serde(default = "default_multi_turn_floor")]
+    pub risk_floor: f32,
+    /// Exponential decay factor applied per turn (default 0.70).
+    #[serde(default = "default_multi_turn_decay")]
+    pub risk_decay: f32,
+    /// Cumulative leaky-bucket risk threshold that triggers Crescendo mitigation (default 1.20).
+    #[serde(default = "default_multi_turn_threshold")]
+    pub cumulative_risk_threshold: f32,
+    /// Minimum single-turn Tier-1 score that triggers selective joined-window Tier-1 scan (default 0.20).
+    #[serde(default = "default_multi_turn_split_trigger")]
+    pub split_payload_tier1_trigger: f32,
+    /// Enforcement action when multi-turn Crescendo or Split-Payload triggers (`deny` | `require_hitl` | `audit_only`).
+    #[serde(default)]
+    pub action: TrifectaAction,
+}
+
+fn default_multi_turn_window() -> usize {
+    6
+}
+fn default_multi_turn_max_chars() -> usize {
+    512
+}
+fn default_multi_turn_floor() -> f32 {
+    0.25
+}
+fn default_multi_turn_decay() -> f32 {
+    0.70
+}
+fn default_multi_turn_threshold() -> f32 {
+    1.20
+}
+fn default_multi_turn_split_trigger() -> f32 {
+    0.20
+}
+
+impl Default for MultiTurnConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            window_turns: default_multi_turn_window(),
+            max_chars_per_turn: default_multi_turn_max_chars(),
+            risk_floor: default_multi_turn_floor(),
+            risk_decay: default_multi_turn_decay(),
+            cumulative_risk_threshold: default_multi_turn_threshold(),
+            split_payload_tier1_trigger: default_multi_turn_split_trigger(),
+            action: TrifectaAction::Deny,
+        }
+    }
 }
 
 /// Action taken by Output Guardrails when a leak or Markdown exfiltration vector is detected in LLM output.
@@ -470,6 +576,83 @@ pub struct DlpConfig {
     /// Defaults to `None` -> `false` (fail-closed) in `profile = "production"`, `true` in `profile = "dev"`.
     #[serde(default)]
     pub allow_unreadable_attachments: Option<bool>,
+    /// Multimodal Vision / Image DLP policy (OpenAI `image_url`, Anthropic `image`, Gemini `inlineData`).
+    #[serde(default)]
+    pub vision: VisionDlpConfig,
+}
+
+/// Policy action for raster/vector images uploaded to multimodal Vision LLMs.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VisionDlpAction {
+    /// Inspect magic bytes, anti-pixel-bomb bounds, SVG scripts, and EXIF/tEXt/XMP metadata, then allow.
+    #[default]
+    Allow,
+    /// Block all image uploads outright (e.g. for clinical/financial teams).
+    Block,
+    /// Require an attached local CPU OCR engine (`ImageOcrEngine`); fail-closed in production if absent.
+    OcrInspect,
+}
+
+/// Multimodal Vision DLP configuration (pure-Rust Layer A + pluggable CPU OCR trait Layer B).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisionDlpConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub action: VisionDlpAction,
+    /// Maximum raw image size in bytes (default 10 MiB).
+    #[serde(default = "default_dlp_max_doc_bytes")]
+    pub max_image_bytes: usize,
+    /// Maximum image pixel count (`width * height`, anti-pixel-bomb, default 25 MP).
+    #[serde(default = "default_vision_max_pixels")]
+    pub max_image_pixels: u64,
+    /// Maximum number of images inspected per request (default 8).
+    #[serde(default = "default_vision_max_images")]
+    pub max_images_per_request: usize,
+    /// Scan PNG `tEXt`/`iTXt`, JPEG `COM`/`APP1` (EXIF/XMP), and SVG text with Tier-0/Tier-1 DLP & XPIA.
+    #[serde(default = "default_true")]
+    pub scan_metadata_for_pii_and_xpia: bool,
+    /// Block SVG images containing `<script`, event handlers, or XML `<!ENTITY` (anti XSS/XXE).
+    #[serde(default = "default_true")]
+    pub block_svg_scripts: bool,
+    /// Block remote `https://` image URLs that the gateway cannot inspect in transit.
+    /// Defaults to `None` -> `true` in `production`, `false` in `dev`.
+    #[serde(default)]
+    pub block_external_image_urls: Option<bool>,
+    /// Arm `UntrustedExternal` IFC taint whenever an image enters a Vision conversation.
+    #[serde(default = "default_true")]
+    pub arm_untrusted_taint_on_image: bool,
+}
+
+fn default_vision_max_pixels() -> u64 {
+    25_000_000
+}
+fn default_vision_max_images() -> usize {
+    8
+}
+
+impl Default for VisionDlpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            action: VisionDlpAction::Allow,
+            max_image_bytes: default_dlp_max_doc_bytes(),
+            max_image_pixels: default_vision_max_pixels(),
+            max_images_per_request: default_vision_max_images(),
+            scan_metadata_for_pii_and_xpia: true,
+            block_svg_scripts: true,
+            block_external_image_urls: None,
+            arm_untrusted_taint_on_image: true,
+        }
+    }
+}
+
+impl VisionDlpConfig {
+    pub fn effective_block_external_urls(&self, profile: ServerProfile) -> bool {
+        self.block_external_image_urls
+            .unwrap_or(profile == ServerProfile::Production)
+    }
 }
 
 fn default_dlp_max_doc_bytes() -> usize {
@@ -504,6 +687,7 @@ impl Default for DlpConfig {
             block_embedded_secrets: true,
             scan_documents_for_xpia: true,
             allow_unreadable_attachments: None,
+            vision: VisionDlpConfig::default(),
         }
     }
 }
@@ -525,6 +709,10 @@ pub struct TeamDlpOverride {
     pub block_embedded_secrets: Option<bool>,
     #[serde(default)]
     pub allow_unreadable_attachments: Option<bool>,
+    #[serde(default)]
+    pub vision_action: Option<VisionDlpAction>,
+    #[serde(default)]
+    pub block_external_image_urls: Option<bool>,
 }
 
 /// Per-team policy overrides & FinOps daily token budget.
@@ -607,6 +795,7 @@ impl Default for PolicyConfig {
             tools: BTreeMap::new(),
             teams: BTreeMap::new(),
             output_guard: OutputGuardConfig::default(),
+            multi_turn: MultiTurnConfig::default(),
         }
     }
 }

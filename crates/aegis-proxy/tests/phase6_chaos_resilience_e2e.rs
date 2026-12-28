@@ -806,6 +806,7 @@ async fn c5_chaos_hitl_queue_saturation_and_fail_closed_timeout() {
             api_key: None,
             api_key_env: None,
             request_timeout_ms: 5_000,
+            ..McpServerConfig::default()
         },
     );
 

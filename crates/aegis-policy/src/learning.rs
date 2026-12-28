@@ -85,14 +85,13 @@ impl LearningStore {
         if config.enabled
             && let Some(ref path_str) = config.feedback_jsonl_path
             && !path_str.trim().is_empty()
+            && let Ok(loaded) = load_feedback_jsonl(Path::new(path_str))
         {
-            if let Ok(loaded) = load_feedback_jsonl(Path::new(path_str)) {
-                for rec in loaded {
-                    if records.len() >= MAX_IN_MEMORY_RECORDS {
-                        records.pop_front();
-                    }
-                    records.push_back(rec);
+            for rec in loaded {
+                if records.len() >= MAX_IN_MEMORY_RECORDS {
+                    records.pop_front();
                 }
+                records.push_back(rec);
             }
         }
         Self {

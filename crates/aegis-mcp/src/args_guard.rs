@@ -1,5 +1,6 @@
 use std::net::IpAddr;
 
+use aegis_core::ToolArgPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -9,6 +10,14 @@ pub struct ArgGuardReport {
     pub rule: Option<String>,
     pub reason: Option<String>,
     pub extracted_hosts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ArgPolicyReport {
+    pub violated: bool,
+    pub require_hitl: bool,
+    pub rule: Option<String>,
+    pub reason: Option<String>,
 }
 
 const SENSITIVE_PATHS: &[&str] = &[
@@ -250,6 +259,259 @@ fn truncate_for_log(s: &str, max_bytes: usize) -> &str {
     &s[..cut]
 }
 
+/// Evaluates declarative per-tool / per-argument guardrail rules configured under
+/// `[mcp.servers.<id>.tool_arg_policies.<tool_name>]`.
+pub fn evaluate_tool_arg_policy(
+    tool_name: &str,
+    arguments: &Value,
+    policy: &ToolArgPolicy,
+) -> ArgPolicyReport {
+    for (arg_path, rule) in &policy.args {
+        let Some(val) = lookup_json_path(arguments, arg_path) else {
+            continue;
+        };
+        let require_hitl = rule.require_hitl_on_violation || policy.require_hitl_on_violation;
+        let text = match val {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+
+        if let Some(max_len) = rule.max_length
+            && text.len() > max_len
+        {
+            return ArgPolicyReport {
+                violated: true,
+                require_hitl,
+                rule: Some("mcp:arg_max_length".to_string()),
+                reason: Some(format!(
+                    "tool '{tool_name}' argument '{arg_path}' exceeds max_length ({} > {max_len})",
+                    text.len()
+                )),
+            };
+        }
+
+        if !rule.allowed_values.is_empty()
+            && !rule
+                .allowed_values
+                .iter()
+                .any(|allowed| text.eq_ignore_ascii_case(allowed))
+        {
+            return ArgPolicyReport {
+                violated: true,
+                require_hitl,
+                rule: Some("mcp:arg_not_in_allowlist".to_string()),
+                reason: Some(format!(
+                    "tool '{tool_name}' argument '{arg_path}' value '{}' is not in allowed_values ({:?})",
+                    truncate_for_log(&text, 80),
+                    rule.allowed_values
+                )),
+            };
+        }
+
+        if let Some(denied) = rule
+            .denied_values
+            .iter()
+            .find(|d| text.eq_ignore_ascii_case(d))
+        {
+            return ArgPolicyReport {
+                violated: true,
+                require_hitl,
+                rule: Some("mcp:arg_denied_value".to_string()),
+                reason: Some(format!(
+                    "tool '{tool_name}' argument '{arg_path}' matched denied_values entry '{denied}'"
+                )),
+            };
+        }
+
+        let lower = text.to_ascii_lowercase();
+        if let Some(sub) = rule
+            .denied_substrings
+            .iter()
+            .find(|s| !s.is_empty() && lower.contains(&s.to_ascii_lowercase()))
+        {
+            return ArgPolicyReport {
+                violated: true,
+                require_hitl,
+                rule: Some("mcp:arg_denied_substring".to_string()),
+                reason: Some(format!(
+                    "tool '{tool_name}' argument '{arg_path}' matched denied_substrings entry '{sub}'"
+                )),
+            };
+        }
+
+        if !rule.allowed_prefixes.is_empty()
+            && !rule
+                .allowed_prefixes
+                .iter()
+                .any(|pref| text.starts_with(pref))
+        {
+            return ArgPolicyReport {
+                violated: true,
+                require_hitl,
+                rule: Some("mcp:arg_prefix_denied".to_string()),
+                reason: Some(format!(
+                    "tool '{tool_name}' argument '{arg_path}' does not match allowed_prefixes ({:?})",
+                    rule.allowed_prefixes
+                )),
+            };
+        }
+
+        if rule.sql_read_only
+            && let Err(sql_err) = is_sql_read_only(&text)
+        {
+            return ArgPolicyReport {
+                violated: true,
+                require_hitl,
+                rule: Some("mcp:arg_sql_write_blocked".to_string()),
+                reason: Some(format!(
+                    "tool '{tool_name}' argument '{arg_path}' rejected by sql_read_only policy: {sql_err}"
+                )),
+            };
+        }
+    }
+
+    ArgPolicyReport::default()
+}
+
+fn lookup_json_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut cur = val;
+    for seg in path.split('.') {
+        cur = cur.as_object()?.get(seg)?;
+    }
+    Some(cur)
+}
+
+/// Pure-Rust O(n) SQL read-only lexer check:
+/// - Strips `--` and `/* ... */` comments while respecting string literals (`'...'`) and quoted identifiers.
+/// - Forbids stacked/multiple statements (`;` anywhere except an optional single trailing `;`).
+/// - Requires the leading statement keyword to be `SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `DESCRIBE`, or `DESC`.
+/// - Forbids any mutating/privileged DML/DDL keyword anywhere outside string literals (even inside CTEs).
+pub fn is_sql_read_only(sql: &str) -> Result<(), &'static str> {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut tokens: Vec<String> = Vec::new();
+    let mut saw_semicolon = false;
+
+    while i < len {
+        let b = bytes[i];
+        // Whitespace
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        // Line comment: `-- ... \n`
+        if b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment: `/* ... */`
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut closed = false;
+            while i + 1 < len {
+                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("unterminated SQL block comment");
+            }
+            continue;
+        }
+        // String literal `'...'` (with `''` escapes)
+        if b == b'\'' {
+            if saw_semicolon {
+                return Err("multiple SQL statements are forbidden");
+            }
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\'' {
+                    if i + 1 < len && bytes[i + 1] == b'\'' {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // Quoted identifier `"..."` or `` `...` ``
+        if b == b'"' || b == b'`' {
+            if saw_semicolon {
+                return Err("multiple SQL statements are forbidden");
+            }
+            let quote = b;
+            i += 1;
+            while i < len {
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // Statement separator
+        if b == b';' {
+            if saw_semicolon {
+                return Err("multiple SQL statements are forbidden");
+            }
+            saw_semicolon = true;
+            i += 1;
+            continue;
+        }
+
+        if saw_semicolon {
+            return Err("multiple SQL statements are forbidden");
+        }
+
+        // Identifier / keyword token
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            tokens.push(sql[start..i].to_ascii_uppercase());
+            continue;
+        }
+
+        i += 1;
+    }
+
+    let Some(first) = tokens.first() else {
+        return Err("empty SQL statement");
+    };
+    if !matches!(
+        first.as_str(),
+        "SELECT" | "WITH" | "EXPLAIN" | "SHOW" | "DESCRIBE" | "DESC"
+    ) {
+        return Err("SQL statement must start with SELECT/WITH/EXPLAIN/SHOW/DESCRIBE");
+    }
+
+    const FORBIDDEN_KEYWORDS: &[&str] = &[
+        "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "TRUNCATE", "CREATE", "REPLACE", "GRANT",
+        "REVOKE", "COPY", "CALL", "EXEC", "EXECUTE", "ATTACH", "DETACH", "VACUUM", "MERGE",
+        "UPSERT", "INTO", "PRAGMA", "LOCK", "UNLOCK", "LOAD_FILE",
+    ];
+    for tok in &tokens {
+        if FORBIDDEN_KEYWORDS.contains(&tok.as_str()) {
+            return Err("forbidden mutating or privileged SQL keyword detected");
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -299,5 +561,79 @@ mod tests {
         );
         assert!(denied.blocked);
         assert_eq!(denied.rule.as_deref(), Some("mcp:egress_host_denied"));
+    }
+
+    #[test]
+    fn enforces_sql_read_only_and_per_argument_policies() {
+        use aegis_core::ToolArgRule;
+        use std::collections::BTreeMap;
+
+        // Clean read-only queries (including semicolon inside string literal & trailing ;)
+        assert!(is_sql_read_only("SELECT id, name FROM users WHERE bio != 'a;DROP TABLE x';").is_ok());
+        assert!(is_sql_read_only("WITH cte AS (SELECT 1 AS n) SELECT * FROM cte").is_ok());
+        assert!(is_sql_read_only("EXPLAIN SELECT count(*) FROM orders").is_ok());
+
+        // Mutating / sneaky queries MUST fail
+        assert!(is_sql_read_only("DELETE FROM users WHERE id = 1").is_err());
+        assert!(is_sql_read_only("SELECT 1; DROP TABLE users").is_err());
+        assert!(is_sql_read_only("/* comment */ DROP TABLE audit").is_err());
+        assert!(is_sql_read_only("WITH x AS (DELETE FROM users RETURNING *) SELECT * FROM x").is_err());
+        assert!(is_sql_read_only("SELECT * INTO OUTFILE '/tmp/dump.csv' FROM users").is_err());
+
+        // Per-argument policy evaluation (nested dot-path + HITL escalation)
+        let mut args = BTreeMap::new();
+        args.insert(
+            "query".to_string(),
+            ToolArgRule {
+                sql_read_only: true,
+                max_length: Some(256),
+                ..ToolArgRule::default()
+            },
+        );
+        args.insert(
+            "options.branch".to_string(),
+            ToolArgRule {
+                denied_values: vec!["main".to_string(), "master".to_string()],
+                require_hitl_on_violation: true,
+                ..ToolArgRule::default()
+            },
+        );
+        args.insert(
+            "path".to_string(),
+            ToolArgRule {
+                allowed_prefixes: vec!["/workspace/".to_string()],
+                ..ToolArgRule::default()
+            },
+        );
+        let pol = ToolArgPolicy {
+            args,
+            require_hitl_on_violation: false,
+        };
+
+        let ok = evaluate_tool_arg_policy(
+            "dev_tool",
+            &json!({"query": "SELECT 1", "options": {"branch": "feat/x"}, "path": "/workspace/a.rs"}),
+            &pol,
+        );
+        assert!(!ok.violated);
+
+        let sql_bad = evaluate_tool_arg_policy("dev_tool", &json!({"query": "DROP TABLE x"}), &pol);
+        assert!(sql_bad.violated);
+        assert!(!sql_bad.require_hitl);
+        assert_eq!(sql_bad.rule.as_deref(), Some("mcp:arg_sql_write_blocked"));
+
+        let branch_hitl = evaluate_tool_arg_policy(
+            "dev_tool",
+            &json!({"options": {"branch": "MAIN"}}),
+            &pol,
+        );
+        assert!(branch_hitl.violated);
+        assert!(branch_hitl.require_hitl);
+        assert_eq!(branch_hitl.rule.as_deref(), Some("mcp:arg_denied_value"));
+
+        let prefix_bad =
+            evaluate_tool_arg_policy("dev_tool", &json!({"path": "/etc/hosts"}), &pol);
+        assert!(prefix_bad.violated);
+        assert_eq!(prefix_bad.rule.as_deref(), Some("mcp:arg_prefix_denied"));
     }
 }

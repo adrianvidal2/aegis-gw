@@ -1,10 +1,13 @@
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use aegis_core::{ConfidentialityLevel, EntityKind, confidentiality_for_entity};
+use aegis_core::{ConfidentialityLevel, EntityKind, MultiTurnConfig, confidentiality_for_entity};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 const MAX_TAINT_SOURCES: usize = 16;
+const MAX_SEEN_TURN_HASHES: usize = 32;
 
 #[derive(Debug, Clone)]
 struct SessionTaintState {
@@ -13,7 +16,19 @@ struct SessionTaintState {
     taint_sources: Vec<String>,
     max_injection_score: f32,
     max_tool_poisoning_score: f32,
+    cumulative_risk: f32,
+    turn_count: u32,
+    recent_turn_fragments: VecDeque<String>,
+    seen_turn_hashes: VecDeque<[u8; 32]>,
     last_access: Instant,
+}
+
+impl Drop for SessionTaintState {
+    fn drop(&mut self) {
+        for frag in &mut self.recent_turn_fragments {
+            frag.zeroize();
+        }
+    }
 }
 
 impl Default for SessionTaintState {
@@ -24,9 +39,25 @@ impl Default for SessionTaintState {
             taint_sources: Vec::new(),
             max_injection_score: 0.0,
             max_tool_poisoning_score: 0.0,
+            cumulative_risk: 0.0,
+            turn_count: 0,
+            recent_turn_fragments: VecDeque::new(),
+            seen_turn_hashes: VecDeque::new(),
             last_access: Instant::now(),
         }
     }
+}
+
+/// Result of recording a turn into a session's multi-turn sliding window & Crescendo leaky bucket.
+#[derive(Debug, Clone, Default)]
+pub struct TurnRiskUpdate {
+    pub is_new_turn: bool,
+    pub cumulative_risk: f32,
+    pub turn_count: u32,
+    /// Space-joined sliding window of the last `window_turns` fragments (only when >= 2 turns).
+    pub joined_window: Option<String>,
+    /// Compact-joined sliding window (catches Base64/tokens split verbatim across turns).
+    pub joined_compact: Option<String>,
 }
 
 /// Immutable telemetry/decision snapshot of a session's IFC security lattice state.
@@ -37,6 +68,10 @@ pub struct SessionTaintSnapshot {
     pub taint_sources: Vec<String>,
     pub max_injection_score: f32,
     pub max_tool_poisoning_score: f32,
+    #[serde(default)]
+    pub cumulative_risk: f32,
+    #[serde(default)]
+    pub turn_count: u32,
 }
 
 /// Summary row for Control Plane listing of active IFC-tracked sessions.
@@ -48,10 +83,15 @@ pub struct SessionTaintEntry {
     pub taint_sources: Vec<String>,
     pub max_injection_score: f32,
     pub max_tool_poisoning_score: f32,
+    #[serde(default)]
+    pub cumulative_risk: f32,
+    #[serde(default)]
+    pub turn_count: u32,
     pub lethal_trifecta_armed: bool,
 }
 
-/// Bounded in-RAM session tracker implementing FIDES/CaMeL-inspired Information Flow Control.
+/// Bounded in-RAM session tracker implementing FIDES/CaMeL-inspired Information Flow Control
+/// plus multi-turn Crescendo risk accumulation & Split-Payload windowing.
 pub struct SessionTaintTracker {
     sessions: DashMap<String, SessionTaintState>,
     ttl: Duration,
@@ -143,6 +183,110 @@ impl SessionTaintTracker {
         }
     }
 
+    /// Deduplicates a turn against previously observed messages in `session_id` (critical for
+    /// stateless full-history APIs like OpenAI `/v1/chat/completions`), updates the Crescendo
+    /// leaky-bucket risk accumulator, and returns the joined multi-turn fragment window.
+    pub fn record_turn_and_risk(
+        &self,
+        session_id: &str,
+        role: &str,
+        text: &str,
+        risk_score: f32,
+        mt_cfg: &MultiTurnConfig,
+    ) -> TurnRiskUpdate {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            let snap = self.snapshot(session_id);
+            return TurnRiskUpdate {
+                is_new_turn: false,
+                cumulative_risk: snap.cumulative_risk,
+                turn_count: snap.turn_count,
+                joined_window: None,
+                joined_compact: None,
+            };
+        }
+
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(role.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(trimmed.as_bytes());
+        let turn_hash: [u8; 32] = *hasher.finalize().as_bytes();
+
+        self.enforce_capacity();
+        let mut entry = self.sessions.entry(session_id.to_string()).or_default();
+        entry.last_access = Instant::now();
+
+        if entry.seen_turn_hashes.iter().any(|h| h == &turn_hash) {
+            return TurnRiskUpdate {
+                is_new_turn: false,
+                cumulative_risk: entry.cumulative_risk,
+                turn_count: entry.turn_count,
+                joined_window: None,
+                joined_compact: None,
+            };
+        }
+
+        if entry.seen_turn_hashes.len() >= MAX_SEEN_TURN_HASHES {
+            entry.seen_turn_hashes.pop_front();
+        }
+        entry.seen_turn_hashes.push_back(turn_hash);
+        entry.turn_count = entry.turn_count.saturating_add(1);
+
+        let window_cap = mt_cfg.window_turns.clamp(2, 16);
+        let max_chars = mt_cfg.max_chars_per_turn.clamp(64, 2048);
+        let frag: String = trimmed.chars().take(max_chars).collect();
+
+        if entry.recent_turn_fragments.len() >= window_cap
+            && let Some(mut evicted) = entry.recent_turn_fragments.pop_front()
+        {
+            evicted.zeroize();
+        }
+        entry.recent_turn_fragments.push_back(frag);
+
+        // Leaky-bucket Crescendo accumulator:
+        // Turns with risk_score <= risk_floor contribute 0.0 -> 100 benign turns keep cumulative_risk == 0.0.
+        let floor = mt_cfg.risk_floor.clamp(0.0, 0.95);
+        let decay = mt_cfg.risk_decay.clamp(0.0, 0.99);
+        let excess = (risk_score - floor).max(0.0);
+        entry.cumulative_risk = (entry.cumulative_risk * decay) + excess;
+        if entry.cumulative_risk < 1e-4 {
+            entry.cumulative_risk = 0.0;
+        }
+
+        let (joined_window, joined_compact) = if entry.recent_turn_fragments.len() >= 2 {
+            let parts: Vec<&str> = entry
+                .recent_turn_fragments
+                .iter()
+                .map(String::as_str)
+                .collect();
+            (Some(parts.join(" ")), Some(parts.join("")))
+        } else {
+            (None, None)
+        };
+
+        TurnRiskUpdate {
+            is_new_turn: true,
+            cumulative_risk: entry.cumulative_risk,
+            turn_count: entry.turn_count,
+            joined_window,
+            joined_compact,
+        }
+    }
+
+    /// Returns the space-joined multi-turn fragment window for `session_id` when >= 2 turns exist.
+    pub fn joined_window(&self, session_id: &str) -> Option<String> {
+        let entry = self.sessions.get(session_id)?;
+        if entry.recent_turn_fragments.len() < 2 {
+            return None;
+        }
+        let parts: Vec<&str> = entry
+            .recent_turn_fragments
+            .iter()
+            .map(String::as_str)
+            .collect();
+        Some(parts.join(" "))
+    }
+
     pub fn snapshot(&self, session_id: &str) -> SessionTaintSnapshot {
         let Some(mut entry) = self.sessions.get_mut(session_id) else {
             return SessionTaintSnapshot::default();
@@ -154,6 +298,8 @@ impl SessionTaintTracker {
             taint_sources: entry.taint_sources.clone(),
             max_injection_score: entry.max_injection_score,
             max_tool_poisoning_score: entry.max_tool_poisoning_score,
+            cumulative_risk: entry.cumulative_risk,
+            turn_count: entry.turn_count,
         }
     }
 
@@ -173,6 +319,8 @@ impl SessionTaintTracker {
                     taint_sources: v.taint_sources.clone(),
                     max_injection_score: v.max_injection_score,
                     max_tool_poisoning_score: v.max_tool_poisoning_score,
+                    cumulative_risk: v.cumulative_risk,
+                    turn_count: v.turn_count,
                     lethal_trifecta_armed: armed,
                 }
             })

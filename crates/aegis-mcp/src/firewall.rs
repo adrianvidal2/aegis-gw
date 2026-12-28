@@ -12,7 +12,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::args_guard::inspect_tool_arguments;
+use crate::args_guard::{evaluate_tool_arg_policy, inspect_tool_arguments};
 use crate::pinning::{PinCheckResult, ToolPinRegistry};
 use crate::poisoning::PoisoningInspector;
 
@@ -264,12 +264,45 @@ impl McpFirewall {
             );
         }
 
+        // 3b. Deterministic per-tool / per-argument policies (`[mcp.servers.<id>.tool_arg_policies.<tool>]`)
+        let mut arg_policy_hitl: Option<(String, String)> = None;
+        if let Some(tool_pol) = srv_cfg.tool_arg_policies.get(&tool_name) {
+            let pol_rep = evaluate_tool_arg_policy(&tool_name, &args_val, tool_pol);
+            if pol_rep.violated {
+                let rule = pol_rep
+                    .rule
+                    .unwrap_or_else(|| "mcp:arg_policy_denied".to_string());
+                let reason = pol_rep
+                    .reason
+                    .unwrap_or_else(|| "tool argument policy violated".to_string());
+                if pol_rep.require_hitl {
+                    arg_policy_hitl = Some((rule, reason));
+                } else {
+                    return block_rpc(
+                        rpc_id,
+                        -32003,
+                        &rule,
+                        &reason,
+                        server_id,
+                        Some(&tool_name),
+                        events,
+                    );
+                }
+            }
+        }
+
         let args_str = args_val.to_string();
 
-        // 4. IFC Policy & Lethal Trifecta evaluation + server `require_hitl_tools`
+        // 4. IFC Policy & Lethal Trifecta evaluation + server `require_hitl_tools` + arg-policy HITL
         let mut verdict = self
             .policy
             .evaluate_tool_call(session_id, &tool_name, &args_str);
+
+        if !verdict.decision.is_blocking()
+            && let Some((rule, reason)) = arg_policy_hitl
+        {
+            verdict.decision = PolicyDecision::RequireHitl { rule, reason };
+        }
 
         if !verdict.decision.is_blocking()
             && srv_cfg.require_hitl_tools.iter().any(|t| t == &tool_name)

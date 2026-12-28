@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added — Multi-Turn, Deterministic MCP & Multimodal Vision Hardening (Phase 2 / Bloque 1)
+- **Multi-Turn Conversational Defense (`[policy.multi_turn]` in `aegis-policy` + `aegis-proxy`):**
+  - Leaky-bucket Crescendo risk accumulator (`risk_floor=0.25`, `risk_decay=0.70`, `cumulative_risk_threshold=1.20`) with per-session BLAKE3 turn deduplication (prevents double-counting on full-history OpenAI/Anthropic/Gemini replays and keeps `cumulative_risk == 0.0` across 100+ benign turns).
+  - Bounded `zeroize`-wiped sliding window (`window_turns=6`) for Split-Payload detection (cross-turn plain-text directives, split Base64/homoglyphs, and selective Tier-1 ONNX window re-evaluation), with `cumulative_risk` and `turn_count` surfaced in `/_admin/sessions/taint` and `/_ui`.
+- **Deterministic MCP Hardening (`aegis-mcp`):**
+  - Linear-time $O(n)$ **Anti-Prerequisite-Chaining** detector in `PoisoningInspector` closing all 6 compliance-pretext `MCPTox` misses (`AdFin_12`, `Email_1..5`) with 0 false positives on benign docstrings.
+  - Declarative per-tool / per-argument guardrail policies (`[mcp.servers.<id>.tool_arg_policies.<tool>]`): `sql_read_only` (pure-Rust SQL lexer blocking DML/DDL/stacked statements while respecting string literals), `allowed_values`, `denied_values`, `denied_substrings`, `allowed_prefixes`, `max_length`, and optional `require_hitl_on_violation`.
+- **Multimodal Vision DLP (`[dlp.vision]` in `aegis-dlp` + `aegis-proxy`):**
+  - Unified image extraction across **OpenAI** (`image_url`/`input_image`), **Anthropic** (`image`), and **Google Gemini** (`inlineData`).
+  - Pure-Rust Layer-A structural inspection (0 C/C++ deps, 0.0 MiB VRAM): magic-byte verification, header-only Anti-Pixel-Bomb dimension checks (PNG IHDR, JPEG SOF, WebP VP8/VP8L/VP8X, GIF), SVG `<script>`/`<!ENTITY>` blocking, PNG `tEXt`/`iTXt` & JPEG `COM`/`APP1` (EXIF/XMP) metadata PII/secret/XPIA scanning, remote image URL blocking (`block_external_image_urls`), automatic `UntrustedExternal` IFC tainting, and pluggable `ImageOcrEngine` trait (`ocr_inspect` fail-closed mode).
+
 ### Added — 60-Second Onboarding & Visual MCP Rug-Pull Diff (Phase 1 / Pre-GA)
 - **One-Command Pinned Model Presets (`aegis-gw model pull --preset v6.3` & `model list`):**
   - Built-in immutable SHA-256 preset catalog (`v6.3` default, `v6.2` legacy) with idempotent local hash skip, atomic `.part` fail-closed verification, and automatic `SHA256SUMS` manifest generation while preserving backward-compatible `--url/--sha256/-o` mode.

@@ -4,7 +4,10 @@ pub mod pinning;
 pub mod poisoning;
 pub mod stdio;
 
-pub use args_guard::{ArgGuardReport, inspect_tool_arguments};
+pub use args_guard::{
+    ArgGuardReport, ArgPolicyReport, evaluate_tool_arg_policy, inspect_tool_arguments,
+    is_sql_read_only,
+};
 pub use firewall::{McpFirewall, McpInterceptOutcome, McpSecurityEvent, McpServerOutcome};
 pub use pinning::{
     DiffLineKind, PinCheckResult, QuarantinedToolRecord, ToolDiffLine, ToolPinRecord,

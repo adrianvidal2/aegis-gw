@@ -1793,7 +1793,7 @@
               <td><code style="cursor:pointer;" onclick="copyText('${esc(s.session_id)}', 'Sesión copiada')">${esc(s.session_id)}</code></td>
               <td><span class="badge ${cCls}">${esc(s.max_confidentiality)}</span></td>
               <td>${s.tainted_by_untrusted ? `<span class="badge b-warn">Externo</span> <span class="muted">${esc((s.taint_sources || []).join(', '))}</span>` : '<span class="ok">Sin fuentes externas</span>'}</td>
-              <td class="mono">${Number(s.max_injection_score).toFixed(2)} / ${Number(s.max_tool_poisoning_score).toFixed(2)}</td>
+              <td class="mono">${Number(s.max_injection_score).toFixed(2)} / ${Number(s.max_tool_poisoning_score).toFixed(2)}${(s.cumulative_risk && s.cumulative_risk > 0) ? ` <span class="badge b-warn" title="Riesgo acumulado multi-turno (${s.turn_count || 0} turnos)">Σ ${Number(s.cumulative_risk).toFixed(2)}</span>` : ''}</td>
               <td>${s.lethal_trifecta_armed ? '<span class="badge b-err">Protección estricta</span>' : '<span class="badge b-ok">Tranquila</span>'}</td>
             </tr>`;
           }).join('') : '<tr><td colspan="5" class="muted" style="text-align:center; padding:26px;">No hay sesiones bajo vigilancia especial en este momento.</td></tr>';

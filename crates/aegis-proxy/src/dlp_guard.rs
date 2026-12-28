@@ -5,8 +5,11 @@ use std::time::{Duration, Instant};
 
 use aegis_core::{
     ConfidentialityLevel, EntityKind, MtlsPeerIdentity, TeamDlpOverride, TeamPolicyConfig,
+    VisionDlpAction,
 };
-use aegis_dlp::{DlpVerdict, evaluate_document_dlp};
+use aegis_dlp::{
+    DlpVerdict, NoopOcrEngine, VisionDlpVerdict, evaluate_document_dlp, evaluate_image_dlp,
+};
 use aegis_telemetry::{AlertEvent, EventLevel, RequestPhase};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Extension, State};
@@ -39,10 +42,9 @@ pub(crate) fn is_session_tainted(state: &GatewayState, session_id: &str) -> bool
     snap.max_confidentiality >= ConfidentialityLevel::Confidential || snap.tainted_by_untrusted
 }
 
-/// Inspects any inline Base64 document attachments inside a JSON request across all supported APIs:
-/// - Anthropic `/v1/messages`: `{"type": "document", "source": {"type": "base64", "media_type": ..., "data": ...}}`
-/// - Google Gemini: `{"inlineData": {"mimeType": ..., "data": ...}}` / `inline_data`
-/// - OpenAI Responses / Chat: `{"type": "input_file", "filename": ..., "file_data": "data:<mime>;base64,..."}`
+/// Inspects any inline Base64 document attachments AND multimodal Vision images inside a JSON request:
+/// - Documents: Anthropic `document`, Google Gemini `inlineData` (non-image), OpenAI `input_file`
+/// - Vision Images: OpenAI `image_url`/`input_image`, Anthropic `image`, Google Gemini `inlineData` (`image/*`)
 pub(crate) async fn inspect_inline_attachments(
     state: &GatewayState,
     session_id: &str,
@@ -53,9 +55,10 @@ pub(crate) async fn inspect_inline_attachments(
         return Ok(Vec::new());
     }
 
-    let mut found: Vec<(Option<String>, Option<String>, String)> = Vec::new();
-    collect_inline_attachments(payload, &mut found, 0);
-    if found.is_empty() {
+    let mut found_docs: Vec<(Option<String>, Option<String>, String)> = Vec::new();
+    let mut found_images: Vec<InlineImagePart> = Vec::new();
+    collect_inline_attachments(payload, &mut found_docs, &mut found_images, 0);
+    if found_docs.is_empty() && found_images.is_empty() {
         return Ok(Vec::new());
     }
 
@@ -64,7 +67,127 @@ pub(crate) async fn inspect_inline_attachments(
     let inj_thresh = state.policy.config().injection_block_threshold;
     let mut all_kinds = Vec::new();
 
-    for (filename, media_type, b64_data) in found {
+    // 1. Inspect Vision images (Layer A pure-Rust structural/metadata + optional Layer B OCR)
+    if state.config.dlp.vision.enabled && !found_images.is_empty() {
+        if found_images.len() > state.config.dlp.vision.max_images_per_request {
+            return Err((
+                "dlp:vision_too_many_images",
+                format!(
+                    "request contains {} images (exceeds max_images_per_request={})",
+                    found_images.len(),
+                    state.config.dlp.vision.max_images_per_request
+                ),
+            ));
+        }
+
+        let eff_action = dlp_override
+            .and_then(|o| o.vision_action)
+            .unwrap_or(state.config.dlp.vision.action);
+        let eff_block_urls = dlp_override
+            .and_then(|o| o.block_external_image_urls)
+            .unwrap_or_else(|| {
+                state
+                    .config
+                    .dlp
+                    .vision
+                    .effective_block_external_urls(state.config.server.profile)
+            });
+
+        for img in found_images {
+            match img {
+                InlineImagePart::ExternalUrl { url } => {
+                    if eff_action == VisionDlpAction::Block {
+                        return Err((
+                            "dlp:vision_blocked",
+                            "image uploads are blocked by active [dlp.vision] policy".to_string(),
+                        ));
+                    }
+                    if eff_block_urls {
+                        return Err((
+                            "dlp:vision_external_url_blocked",
+                            format!(
+                                "remote image URL blocked by DLP (uninspectable external image): {url}"
+                            ),
+                        ));
+                    }
+                    if state.config.dlp.vision.arm_untrusted_taint_on_image {
+                        let _ = state.policy.evaluate_ingress(
+                            session_id,
+                            "tool",
+                            Some("vision_external_image"),
+                            "",
+                            &[],
+                            None,
+                        );
+                    }
+                }
+                InlineImagePart::Base64 { media_type, data } => {
+                    let max_b64 = ((state.config.dlp.vision.max_image_bytes * 4) / 3) + 64;
+                    if data.len() > max_b64 {
+                        return Err((
+                            "dlp:vision_too_large",
+                            format!(
+                                "inline image base64 payload exceeds max_image_bytes ({})",
+                                state.config.dlp.vision.max_image_bytes
+                            ),
+                        ));
+                    }
+                    let cleaned: String = data.chars().filter(|c| !c.is_whitespace()).collect();
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(&cleaned)
+                        .or_else(|_| {
+                            base64::engine::general_purpose::STANDARD_NO_PAD.decode(&cleaned)
+                        })
+                        .map_err(|e| {
+                            (
+                                "dlp:vision_invalid_base64",
+                                format!("invalid base64 image payload: {e}"),
+                            )
+                        })?;
+
+                    match evaluate_image_dlp(
+                        media_type.as_deref(),
+                        &bytes,
+                        &tier0,
+                        state.semantic.as_ref(),
+                        &NoopOcrEngine,
+                        &state.config.dlp,
+                        dlp_override,
+                        state.config.server.profile,
+                        inj_thresh,
+                    )
+                    .await
+                    {
+                        VisionDlpVerdict::Block { rule, reason } => return Err((rule, reason)),
+                        VisionDlpVerdict::Allow {
+                            detected_kinds,
+                            arm_untrusted_taint,
+                            ..
+                        } => {
+                            if !detected_kinds.is_empty() || arm_untrusted_taint {
+                                let _ = state.policy.evaluate_ingress(
+                                    session_id,
+                                    if arm_untrusted_taint { "tool" } else { "user" },
+                                    Some("vision_image"),
+                                    "",
+                                    &detected_kinds,
+                                    None,
+                                );
+                            }
+                            for k in detected_kinds {
+                                if !all_kinds.contains(&k) {
+                                    all_kinds.push(k);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Inspect inline non-image documents (PDF, DOCX, XLSX, PPTX, CSV, JSON)
+    for (filename, media_type, b64_data) in found_docs {
         // Bound raw base64 size before allocating decoded buffer
         let max_b64 = ((state.config.dlp.max_document_bytes * 4) / 3) + 64;
         if b64_data.len() > max_b64 {
@@ -126,23 +249,36 @@ pub(crate) async fn inspect_inline_attachments(
     Ok(all_kinds)
 }
 
+enum InlineImagePart {
+    Base64 {
+        media_type: Option<String>,
+        data: String,
+    },
+    ExternalUrl {
+        url: String,
+    },
+}
+
 fn collect_inline_attachments(
     val: &Value,
-    out: &mut Vec<(Option<String>, Option<String>, String)>,
+    out_docs: &mut Vec<(Option<String>, Option<String>, String)>,
+    out_images: &mut Vec<InlineImagePart>,
     depth: usize,
 ) {
-    if depth > 16 || out.len() >= 16 {
+    if depth > 16 || (out_docs.len() >= 16 && out_images.len() >= 16) {
         return;
     }
     match val {
         Value::Array(arr) => {
             for item in arr {
-                collect_inline_attachments(item, out, depth + 1);
+                collect_inline_attachments(item, out_docs, out_images, depth + 1);
             }
         }
         Value::Object(map) => {
+            let ty = map.get("type").and_then(Value::as_str);
+
             // 1. Anthropic `{"type": "document", "source": {"type": "base64", "media_type": ..., "data": ...}}`
-            if map.get("type").and_then(Value::as_str) == Some("document")
+            if ty == Some("document")
                 && let Some(src) = map.get("source").and_then(Value::as_object)
                 && src.get("type").and_then(Value::as_str) == Some("base64")
                 && let Some(data) = src.get("data").and_then(Value::as_str)
@@ -156,12 +292,65 @@ fn collect_inline_attachments(
                     .or_else(|| map.get("filename"))
                     .and_then(Value::as_str)
                     .map(ToString::to_string);
-                out.push((fname, mime, data.to_string()));
+                out_docs.push((fname, mime, data.to_string()));
                 return;
             }
 
-            // 2. OpenAI Responses / Chat `{"type": "input_file", "filename": ..., "file_data": "data:...;base64,..."}`
-            if map.get("type").and_then(Value::as_str) == Some("input_file")
+            // 2. Anthropic `{"type": "image", "source": {"type": "base64" | "url", ...}}`
+            if ty == Some("image")
+                && let Some(src) = map.get("source").and_then(Value::as_object)
+            {
+                match src.get("type").and_then(Value::as_str) {
+                    Some("base64") => {
+                        if let Some(data) = src.get("data").and_then(Value::as_str) {
+                            let mime = src
+                                .get("media_type")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string);
+                            out_images.push(InlineImagePart::Base64 {
+                                media_type: mime,
+                                data: data.to_string(),
+                            });
+                            return;
+                        }
+                    }
+                    Some("url") => {
+                        if let Some(url) = src.get("url").and_then(Value::as_str) {
+                            out_images.push(InlineImagePart::ExternalUrl {
+                                url: url.to_string(),
+                            });
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // 3. OpenAI Chat & Responses `{"type": "image_url" | "input_image", "image_url": {"url": ...} | "..."}`
+            if matches!(ty, Some("image_url" | "input_image"))
+                && let Some(img_val) = map.get("image_url")
+            {
+                let url_opt = img_val
+                    .as_str()
+                    .or_else(|| img_val.as_object().and_then(|o| o.get("url")?.as_str()));
+                if let Some(url) = url_opt {
+                    if url.starts_with("data:") {
+                        let (mime, b64) = parse_data_uri_or_raw_b64(url);
+                        out_images.push(InlineImagePart::Base64 {
+                            media_type: mime,
+                            data: b64,
+                        });
+                    } else {
+                        out_images.push(InlineImagePart::ExternalUrl {
+                            url: url.to_string(),
+                        });
+                    }
+                    return;
+                }
+            }
+
+            // 4. OpenAI Responses / Chat `{"type": "input_file", "filename": ..., "file_data": "data:...;base64,..."}`
+            if ty == Some("input_file")
                 && let Some(fd) = map.get("file_data").and_then(Value::as_str)
             {
                 let fname = map
@@ -169,11 +358,11 @@ fn collect_inline_attachments(
                     .and_then(Value::as_str)
                     .map(ToString::to_string);
                 let (mime, b64) = parse_data_uri_or_raw_b64(fd);
-                out.push((fname, mime, b64));
+                out_docs.push((fname, mime, b64));
                 return;
             }
 
-            // 3. Google Gemini `{"inlineData": {"mimeType": ..., "data": ...}}` (or `inline_data`)
+            // 5. Google Gemini `{"inlineData": {"mimeType": ..., "data": ...}}` (or `inline_data`)
             for key in ["inlineData", "inline_data"] {
                 if let Some(inline) = map.get(key).and_then(Value::as_object)
                     && let Some(data) = inline.get("data").and_then(Value::as_str)
@@ -183,19 +372,23 @@ fn collect_inline_attachments(
                         .or_else(|| inline.get("mime_type"))
                         .and_then(Value::as_str)
                         .map(ToString::to_string);
-                    // Skip pure raster images (PNG/JPEG/WEBP) unless binary inspection is explicitly requested
                     let is_image = mime
                         .as_deref()
                         .is_some_and(|m| m.to_ascii_lowercase().starts_with("image/"));
-                    if !is_image {
-                        out.push((None, mime, data.to_string()));
+                    if is_image {
+                        out_images.push(InlineImagePart::Base64 {
+                            media_type: mime,
+                            data: data.to_string(),
+                        });
+                    } else {
+                        out_docs.push((None, mime, data.to_string()));
                     }
                     return;
                 }
             }
 
             for v in map.values() {
-                collect_inline_attachments(v, out, depth + 1);
+                collect_inline_attachments(v, out_docs, out_images, depth + 1);
             }
         }
         _ => {}
