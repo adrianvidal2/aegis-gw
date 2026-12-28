@@ -4,7 +4,7 @@ All notable changes to **aegis-gw** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.0.0] — 2026-12-28
 
 ### Added — Multi-Turn, Deterministic MCP & Multimodal Vision Hardening (Phase 2 / Bloque 1)
 - **Multi-Turn Conversational Defense (`[policy.multi_turn]` in `aegis-policy` + `aegis-proxy`):**
