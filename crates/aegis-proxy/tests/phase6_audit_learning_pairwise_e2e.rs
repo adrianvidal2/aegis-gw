@@ -491,22 +491,29 @@ async fn al2_engagement_vault_isolation_and_per_client_compliance_certificate() 
     assert!(bodies[0].to_string().contains("<DNI_1>"));
     assert!(bodies[1].to_string().contains("<DNI_1>"));
 
-    // Allow async audit writer task to flush both records
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-
-    // Fetch per-engagement compliance report for `cliente-banco-a` ONLY
-    let rep: Value = client
-        .get(format!(
-            "http://{admin_addr}/_admin/compliance/report?engagement=cliente-banco-a"
-        ))
-        .bearer_auth("adm-key")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(rep["audit_integrity"]["valid"], true);
+    // Poll briefly until the async audit writer flushes both engagement records on loaded CI runners
+    let mut rep = serde_json::Value::Null;
+    for _ in 0..40 {
+        let candidate: Value = client
+            .get(format!(
+                "http://{admin_addr}/_admin/compliance/report?engagement=cliente-banco-a"
+            ))
+            .bearer_auth("adm-key")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if candidate["audit_integrity"]["valid"] == true
+            && candidate["total_data_plane_requests"] == 1
+        {
+            rep = candidate;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    assert_eq!(rep["audit_integrity"]["valid"], true, "audit report: {rep}");
     assert_eq!(rep["engagement_filter"], "cliente-banco-a");
     assert_eq!(rep["total_data_plane_requests"], 1);
     assert_eq!(rep["total_redacted_entities"], 1);

@@ -1084,11 +1084,12 @@ fn spawn_audit_writer(
                     if let Ok(anchor_hash) = seal_audit_record(&mut anchor, next_seq, &prev_hash) {
                         prev_hash = anchor_hash;
                         next_seq += 1;
-                        if let Ok(line) = serde_json::to_string(&anchor)
+                        if let Ok(mut line) = serde_json::to_string(&anchor)
                             && let Ok(mut file) =
                                 OpenOptions::new().create(true).append(true).open(&active_path)
                         {
-                            let _ = writeln!(file, "{line}");
+                            line.push('\n');
+                            let _ = file.write_all(line.as_bytes());
                         }
                         if let Some(ref s_tx) = siem_tx {
                             let _ = s_tx.try_send(anchor);
@@ -1109,10 +1110,11 @@ fn spawn_audit_writer(
                     }
                 }
             }
-            if let Ok(line) = serde_json::to_string(&record) {
+            if let Ok(mut line) = serde_json::to_string(&record) {
+                line.push('\n');
                 match OpenOptions::new().create(true).append(true).open(&active_path) {
                     Ok(mut file) => {
-                        if let Err(err) = writeln!(file, "{line}") {
+                        if let Err(err) = file.write_all(line.as_bytes()) {
                             tracing::warn!("failed to write audit log {path}: {err}");
                         }
                     }

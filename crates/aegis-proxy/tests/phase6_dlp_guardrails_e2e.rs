@@ -649,6 +649,18 @@ async fn dlp7_and_dlp8_output_guardrails_neutralize_markdown_exfil_and_novel_sec
         "output_guard:markdown_exfiltration"
     );
 
-    assert!(verify_audit_file(&audit_path).unwrap().valid);
+    // Wait briefly for the async audit writer thread to flush the SSE record on slow CI runners
+    let mut verified = false;
+    for _ in 0..40 {
+        if let Ok(rep) = verify_audit_file(&audit_path)
+            && rep.valid
+            && rep.verified_chained_records >= 2
+        {
+            verified = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(verified, "Expected valid BLAKE3 audit chain with >= 2 records");
     let _ = std::fs::remove_dir_all(&dir);
 }
