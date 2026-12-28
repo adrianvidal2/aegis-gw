@@ -1,3 +1,6 @@
+mod init;
+mod models;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,6 +13,12 @@ use clap::{Parser, Subcommand};
 use futures_util::StreamExt;
 use serde_json::json;
 use tracing_subscriber::EnvFilter;
+
+use crate::init::{InitOptions, InitProvider, run_init};
+use crate::models::{
+    DEFAULT_MODEL_PRESET, print_model_presets, run_model_pull, run_model_pull_preset,
+    run_model_verify,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -183,6 +192,41 @@ enum Commands {
         out_json: Option<PathBuf>,
     },
 
+    /// Interactive 60-second setup wizard: pulls Tier-1 v6.3 model, writes validated TOML, prints client snippets
+    Init {
+        /// Upstream LLM provider preset (omit in interactive mode to choose from menu)
+        #[arg(short, long, value_enum)]
+        provider: Option<InitProvider>,
+
+        /// Custom upstream base URL (defaults to provider's standard endpoint)
+        #[arg(long)]
+        upstream_url: Option<String>,
+
+        /// Tier-1 CPU model preset to download & verify (`v6.3`, `v6.2`, or `none`)
+        #[arg(long, default_value = DEFAULT_MODEL_PRESET)]
+        preset: String,
+
+        /// Destination TOML configuration file path
+        #[arg(short, long, default_value = "aegis-gw.toml")]
+        config: PathBuf,
+
+        /// Destination directory for downloaded Tier-1 model bundle
+        #[arg(long)]
+        model_dir: Option<PathBuf>,
+
+        /// Non-interactive mode (uses flags/defaults without prompting on stdin)
+        #[arg(long)]
+        non_interactive: bool,
+
+        /// Overwrite existing config file if it already exists
+        #[arg(long)]
+        force: bool,
+
+        /// Write config without downloading model files (useful offline or in CI)
+        #[arg(long)]
+        skip_download: bool,
+    },
+
     /// Download or cryptographically verify Tier-1 ONNX model bundles (SHA-256)
     Model {
         #[command(subcommand)]
@@ -227,25 +271,36 @@ enum LearningCommands {
 
 #[derive(Subcommand, Debug)]
 enum ModelCommands {
-    /// Download a model artifact and verify its exact SHA-256 digest before installing (fail-closed)
+    /// Download a pinned Tier-1 model preset (`--preset v6.3`) or a single artifact (`--url/--sha256/-o`)
     Pull {
-        /// Direct HTTPS URL of the model file (.onnx / tokenizer.json / aegis_model_meta.json)
-        #[arg(long)]
-        url: String,
+        /// Built-in SHA-256 pinned preset (`v6.3`, `v6.2`, or `latest`)
+        #[arg(long, conflicts_with_all = ["url", "sha256", "out"])]
+        preset: Option<String>,
 
-        /// Expected lowercase hex SHA-256 digest
-        #[arg(long)]
-        sha256: String,
+        /// Target bundle directory when using `--preset` (defaults to preset's directory)
+        #[arg(long, requires = "preset")]
+        dir: Option<PathBuf>,
 
-        /// Destination file path
-        #[arg(short, long)]
-        out: PathBuf,
+        /// Direct HTTPS URL of a single model file (.onnx / tokenizer.json / aegis_model_meta.json)
+        #[arg(long, required_unless_present = "preset")]
+        url: Option<String>,
+
+        /// Expected lowercase hex SHA-256 digest (for single-file `--url` downloads)
+        #[arg(long, required_unless_present = "preset")]
+        sha256: Option<String>,
+
+        /// Destination file path (for single-file `--url` downloads)
+        #[arg(short, long, required_unless_present = "preset")]
+        out: Option<PathBuf>,
     },
+
+    /// List built-in fail-closed SHA-256 pinned Tier-1 model presets
+    List,
 
     /// Compute and verify SHA-256 digests of all files inside a Tier-1 model bundle directory
     Verify {
-        /// Path to model bundle directory (e.g. models/aegis-encoder-v5)
-        #[arg(short, long, default_value = "models/aegis-encoder-v5")]
+        /// Path to model bundle directory (e.g. models/aegis-encoder-v6.3)
+        #[arg(short, long, default_value = "models/aegis-encoder-v6.3")]
         dir: PathBuf,
     },
 }
@@ -505,12 +560,55 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Commands::Init {
+            provider,
+            upstream_url,
+            preset,
+            config,
+            model_dir,
+            non_interactive,
+            force,
+            skip_download,
+        } => {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            rt.block_on(run_init(InitOptions {
+                provider,
+                upstream_url,
+                preset,
+                config_path: config,
+                model_dir,
+                non_interactive,
+                force,
+                skip_download,
+            }))
+        }
         Commands::Model { action } => match action {
-            ModelCommands::Pull { url, sha256, out } => {
+            ModelCommands::Pull {
+                preset,
+                dir,
+                url,
+                sha256,
+                out,
+            } => {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?;
-                rt.block_on(run_model_pull(&url, &sha256, &out))
+                if let Some(preset_id) = preset {
+                    rt.block_on(run_model_pull_preset(&preset_id, dir.as_deref()))?;
+                    Ok(())
+                } else {
+                    let url = url.context("--url is required when --preset is not specified")?;
+                    let sha256 =
+                        sha256.context("--sha256 is required when --preset is not specified")?;
+                    let out = out.context("--out is required when --preset is not specified")?;
+                    rt.block_on(run_model_pull(&url, &sha256, &out))
+                }
+            }
+            ModelCommands::List => {
+                print_model_presets();
+                Ok(())
             }
             ModelCommands::Verify { dir } => run_model_verify(&dir),
         },
@@ -732,123 +830,67 @@ fn print_bench_summary(label: &str, (results, wall): &(Vec<BenchResult>, Duratio
     );
 }
 
-fn sha256_file_hex(path: &std::path::Path) -> Result<String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)
-        .with_context(|| format!("failed to open {} for SHA-256", path.display()))?;
-    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        ctx.update(&buf[..n]);
-    }
-    let digest = ctx.finish();
-    Ok(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-async fn run_model_pull(url: &str, expected_sha256: &str, out: &std::path::Path) -> Result<()> {
-    use std::io::Write;
-    let expected = expected_sha256.trim().to_ascii_lowercase();
-    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
-        anyhow::bail!("--sha256 must be a 64-character hex SHA-256 digest");
-    }
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        anyhow::bail!("--url must start with https:// or http://");
-    }
-    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let part_path = out.with_extension("part");
-    println!("Downloading {url} -> {} ...", out.display());
-    let resp = reqwest::get(url)
-        .await
-        .with_context(|| format!("failed downloading {url}"))?
-        .error_for_status()
-        .with_context(|| format!("HTTP error downloading {url}"))?;
-
-    let mut file = std::fs::File::create(&part_path)?;
-    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut stream = resp.bytes_stream();
-    let mut total_bytes = 0u64;
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk?;
-        ctx.update(&bytes);
-        file.write_all(&bytes)?;
-        total_bytes += bytes.len() as u64;
-    }
-    file.flush()?;
-    drop(file);
-
-    let actual: String = ctx
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if actual != expected {
-        let _ = std::fs::remove_file(&part_path);
-        anyhow::bail!(
-            "SHA-256 MISMATCH (fail-closed, deleted partial file): expected={expected}, actual={actual}"
-        );
-    }
-
-    std::fs::rename(&part_path, out)?;
-    println!(
-        "MODEL PULL OK: {} ({:.2} MiB) | sha256={actual}",
-        out.display(),
-        total_bytes as f64 / (1024.0 * 1024.0)
-    );
-    Ok(())
-}
-
-fn run_model_verify(dir: &std::path::Path) -> Result<()> {
-    if !dir.is_dir() {
-        anyhow::bail!("model directory does not exist: {}", dir.display());
-    }
-    let required = [
-        "aegis-encoder-v1-int8.onnx",
-        "tokenizer.json",
-        "aegis_model_meta.json",
-    ];
-    println!("Verifying Tier-1 ONNX model bundle: {}", dir.display());
-    for fname in required {
-        let p = dir.join(fname);
-        if !p.exists() {
-            anyhow::bail!("missing required bundle file: {}", p.display());
-        }
-        let size = std::fs::metadata(&p)?.len();
-        let sha = sha256_file_hex(&p)?;
-        println!(
-            "  OK  {sha}  {:>8.2} MiB  {fname}",
-            size as f64 / (1024.0 * 1024.0)
-        );
-    }
-
-    let sums_path = dir.join("SHA256SUMS");
-    if sums_path.exists() {
-        let raw = std::fs::read_to_string(&sums_path)?;
-        for (idx, line) in raw.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
+    #[test]
+    fn cli_parses_preset_and_manual_model_pull_exclusively() {
+        let preset_cli = Cli::try_parse_from(["aegis-gw", "model", "pull", "--preset", "v6.3"])
+            .expect("preset pull should parse");
+        assert!(matches!(
+            preset_cli.command,
+            Commands::Model {
+                action: ModelCommands::Pull {
+                    preset: Some(_),
+                    ..
+                }
             }
-            let mut parts = trimmed.split_whitespace();
-            let Some(exp) = parts.next() else { continue };
-            let Some(fname) = parts.next() else { continue };
-            let target = dir.join(fname);
-            let actual = sha256_file_hex(&target)?;
-            if !actual.eq_ignore_ascii_case(exp) {
-                anyhow::bail!(
-                    "SHA256SUMS mismatch at line {} for {fname}: expected={exp}, actual={actual}",
-                    idx + 1
-                );
+        ));
+
+        let manual_cli = Cli::try_parse_from([
+            "aegis-gw",
+            "model",
+            "pull",
+            "--url",
+            "https://example.com/model.onnx",
+            "--sha256",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "-o",
+            "/tmp/model.onnx",
+        ])
+        .expect("manual pull should remain backward compatible");
+        assert!(matches!(
+            manual_cli.command,
+            Commands::Model {
+                action: ModelCommands::Pull {
+                    preset: None,
+                    url: Some(_),
+                    ..
+                }
             }
-        }
-        println!("  OK  SHA256SUMS manifest verified.");
+        ));
+
+        let conflict = Cli::try_parse_from([
+            "aegis-gw",
+            "model",
+            "pull",
+            "--preset",
+            "v6.3",
+            "--url",
+            "https://example.com/a.onnx",
+        ]);
+        assert!(conflict.is_err(), "--preset and --url must conflict");
+
+        let init_cli = Cli::try_parse_from([
+            "aegis-gw",
+            "init",
+            "--non-interactive",
+            "--provider",
+            "anthropic",
+            "--skip-download",
+        ])
+        .expect("init flags should parse");
+        assert!(matches!(init_cli.command, Commands::Init { .. }));
     }
-    Ok(())
 }

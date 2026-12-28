@@ -31,7 +31,7 @@ It anonymizes PII & secrets reversibly before prompts leave your perimeter, bloc
 ## Interactive Walkthrough (`v1.0.0-rc.2` · `Aegis-Encoder v6.3` · `0.0 MiB VRAM`)
 
 <p align="center">
-  <img src="docs/assets/aegis-v1-demo.gif" alt="Aegis-GW v1.0.0-rc.1 Interactive Web Console Walkthrough" width="100%" />
+  <img src="docs/assets/aegis-v1-demo.gif" alt="Aegis-GW Interactive Web Console Walkthrough" width="100%" />
 </p>
 
 > Full-resolution video (`1200×860`, 891 KB H.264): [docs/assets/aegis-v1-demo.mp4](docs/assets/aegis-v1-demo.mp4) — run this exact live demo locally in one command with `./scripts/start_aegis.sh --demo --web --open`.
@@ -58,59 +58,58 @@ flowchart LR
 
 ---
 
-## Quickstart (3 Steps)
+## Quickstart (60 Seconds)
 
-### 1. Download the Tier-1 Model (`Aegis-Encoder v6.3` on Hugging Face)
+### Option A — Local Binary Wizard (`aegis-gw init`, Recommended)
+
+Pulls & SHA-256-verifies **`Aegis-Encoder v6.3`** (`171.94 MiB`, `0.0 MiB VRAM`), generates a validated `aegis-gw.toml` for **Ollama, Basalt, OpenAI, Anthropic, or Gemini**, and prints copy-paste client snippets:
+
+```bash
+# Build from source (or unpack the prebuilt Linux x86_64 tarball from GitHub Releases)
+cargo build --release --bin aegis-gw
+
+# 1. Interactive 60-second setup (or pass --non-interactive --provider ollama)
+./target/release/aegis-gw init
+
+# 2. Launch Data Plane (:8090) + Air-Gapped Web Console (http://127.0.0.1:61890/_ui)
+./target/release/aegis-gw serve -c aegis-gw.toml
+```
+
+### Option B — Plug-and-Play Docker Compose (GHCR Distroless, Auto-Model Pull)
+
+Runs an automatic fail-closed init container to fetch & verify `v6.3` into a Docker volume, then starts the `nonroot` Distroless gateway pointing to your local Ollama/LLM (`AEGIS_UPSTREAM_URL`):
+
+```bash
+docker compose -f deploy/docker-compose.quickstart.yml up
+# Open Web Console: http://127.0.0.1:61890/_ui
+```
+
+### Option C — Interactive Demo Mode (Zero External LLM/MCP Needed)
+
+```bash
+./scripts/start_aegis.sh --demo --web --open
+```
+
+<details>
+<summary><b>Manual Model Pull, Preset Listing &amp; Air-Gapped SHA-256 Verification</b></summary>
 
 The production Selective-INT8 ONNX weights (`171.94 MiB`, `0.0 MiB VRAM`, `supports_pairwise: true`, Apache-2.0) are publicly hosted at **[huggingface.co/brigogz/aegis-encoder-v6.3](https://huggingface.co/brigogz/aegis-encoder-v6.3)**:
 
 ```bash
-# Option A — Hugging Face CLI (recommended)
+# One-command pinned preset download + automatic SHA256SUMS verification (idempotent)
+aegis-gw model list
+aegis-gw model pull --preset v6.3
+aegis-gw model verify --dir models/aegis-encoder-v6.3
+
+# Or via Hugging Face CLI
 hf download brigogz/aegis-encoder-v6.3 --local-dir models/aegis-encoder-v6.3
 
-# Option B — Built-in fail-closed SHA-256 pull (no external tools required)
-mkdir -p models/aegis-encoder-v6.3
-
-aegis-gw model pull \
-  --url https://huggingface.co/brigogz/aegis-encoder-v6.3/resolve/main/aegis-encoder-v1-int8.onnx \
-  --sha256 63fbdc5fbc2ab0b38594edd5b89d5426ae327288c7a560c68c9d1c710dc458cf \
-  -o models/aegis-encoder-v6.3/aegis-encoder-v1-int8.onnx
-
-aegis-gw model pull \
-  --url https://huggingface.co/brigogz/aegis-encoder-v6.3/resolve/main/tokenizer.json \
-  --sha256 609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f \
-  -o models/aegis-encoder-v6.3/tokenizer.json
-
-aegis-gw model pull \
-  --url https://huggingface.co/brigogz/aegis-encoder-v6.3/resolve/main/aegis_model_meta.json \
-  --sha256 7ed7bafe378d89b1e929900942366e2bb9851d08348693fe8142389452a01bc7 \
-  -o models/aegis-encoder-v6.3/aegis_model_meta.json
-```
-
-### 2. Build & Verify
-
-```bash
-cargo test --workspace
-cargo build --release --bin aegis-gw
-./target/release/aegis-gw model verify --dir models/aegis-encoder-v6.3
-```
-
-*(Or download a prebuilt Linux `x86_64` binary tarball + `SHA256SUMS` directly from [GitHub Releases](https://github.com/adrianvidal2/aegis-gw/releases).)*
-
-### 3. Run the Gateway & Explore the Web Console (`/_ui`)
-
-```bash
-# Interactive Demo Mode (no external LLM/MCP required — seeds PII Diff + MCP Rug-Pull + HITL)
-./scripts/start_aegis.sh --demo --web --open
-
-# Or run directly with your own config
-./target/release/aegis-gw check-config -c config/aegis-gw.example.toml
-./target/release/aegis-gw serve -c config/aegis-gw.example.toml
-
 # Wrap any STDIO MCP server behind the Cognitive MCP Firewall
-./target/release/aegis-gw mcp-wrap --server github -c config/aegis-gw.example.toml -- \
+aegis-gw mcp-wrap --server github -c aegis-gw.toml -- \
   npx -y @modelcontextprotocol/server-github
 ```
+
+</details>
 
 ---
 
@@ -145,7 +144,7 @@ Measured in `--release` with **`Aegis-Encoder-v6.3-distilled`** (`307M → 140M`
 
 ---
 
-## Live Screenshots (`v1.0.0-rc.1` Air-Gapped Web Console & Terminal TUI)
+## Live Screenshots (Air-Gapped Web Console & Terminal TUI)
 
 ### Reversible Privacy Diff (`/_ui`) — What the User Types vs. What Leaves Your Perimeter
 ![Reversible Privacy Side-by-Side Diff](docs/assets/aegis-v1-diff-privacy.png)

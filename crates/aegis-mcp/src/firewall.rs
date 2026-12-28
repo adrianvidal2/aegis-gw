@@ -621,7 +621,8 @@ impl McpFirewall {
                 if pois.is_poisoned {
                     quarantined_tools += 1;
                     let summary = pois.findings.join("; ");
-                    self.pins.quarantine(server_id, &name, summary.clone());
+                    self.pins
+                        .quarantine_with_candidate(server_id, &name, summary.clone(), desc, &schema);
                     events.push(McpSecurityEvent {
                         server_id: server_id.to_string(),
                         tool_name: Some(name),

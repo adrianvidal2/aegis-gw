@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-    image: aegis-gw:latest
+    image: ghcr.io/adrianvidal2/aegis-gw:latest
     container_name: aegis-gw
     restart: unless-stopped
     stop_grace_period: 35s

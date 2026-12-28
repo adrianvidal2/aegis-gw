@@ -1,0 +1,78 @@
+# Quickstart configuration for `deploy/docker-compose.quickstart.yml`
+# Runs with Tier-1 Aegis-Encoder v6.3 on CPU (0.0 MiB GPU VRAM) inside Distroless nonroot.
+
+[server]
+profile = "dev"
+data_bind = "0.0.0.0:8090"
+admin_bind = "0.0.0.0:61890"
+worker_threads = 2
+resolve_local_peer = false
+shutdown_grace_secs = 15
+
+[telemetry]
+audit_jsonl_path = "/var/log/aegis-gw/aegis-audit.jsonl"
+audit_hash_chain = true
+recent_requests_capacity = 200
+recent_events_capacity = 200
+inject_stream_usage = true
+inspect_local = true
+inspect_trace_capacity = 50
+
+[routing]
+default_upstream = "local-llm"
+default_mode = "anonymize"
+local_upstream = "local-llm"
+local_only_entities = ["secret_key", "private_ip"]
+
+[anonymizer]
+format_preserving_ips = true
+format_preserving_emails = true
+vault_ttl_secs = 1800
+internal_domains = [".local", ".corp", ".internal", ".lan"]
+custom_terms = []
+
+[semantic]
+enabled = true
+model_path = "/app/models/aegis-encoder-v6.3/aegis-encoder-v1-int8.onnx"
+tokenizer_path = "/app/models/aegis-encoder-v6.3/tokenizer.json"
+meta_path = "/app/models/aegis-encoder-v6.3/aegis_model_meta.json"
+execution_provider = "cpu"
+intra_op_threads = 3
+max_concurrent_inferences = 2
+max_windows_per_request = 16
+ner_confidence_threshold = 0.72
+fail_closed_on_error = true
+
+[policy]
+profile = "balanced"
+enforce_lethal_trifecta = true
+trifecta_action = "deny"
+block_invisible_unicode = true
+injection_block_threshold = 0.85
+tool_poisoning_block_threshold = 0.80
+
+[mcp]
+enabled = true
+pin_tools_on_first_seen = true
+reject_on_pin_mismatch = true
+reject_unpinned_calls = true
+block_server_sampling = true
+block_ssrf_and_traversal = true
+max_tool_description_bytes = 4096
+anonymize_tool_responses = true
+
+[upstreams.local-llm]
+base_url = "http://host.docker.internal:11434"
+provider = "open_ai_compat"
+max_in_flight = 8
+max_queue_depth = 64
+queue_timeout_ms = 30000
+request_timeout_ms = 300000
+models = ["qwen2.5:7b", "llama3.1:8b", "qwen4"]
+
+[auth]
+require_auth = false
+
+[admin_auth]
+require_auth = false
+allow_metrics_unauthenticated = false

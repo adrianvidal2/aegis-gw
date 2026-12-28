@@ -4,6 +4,19 @@ All notable changes to **aegis-gw** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added — 60-Second Onboarding & Visual MCP Rug-Pull Diff (Phase 1 / Pre-GA)
+- **One-Command Pinned Model Presets (`aegis-gw model pull --preset v6.3` & `model list`):**
+  - Built-in immutable SHA-256 preset catalog (`v6.3` default, `v6.2` legacy) with idempotent local hash skip, atomic `.part` fail-closed verification, and automatic `SHA256SUMS` manifest generation while preserving backward-compatible `--url/--sha256/-o` mode.
+- **Interactive & Scriptable Setup Wizard (`aegis-gw init`):**
+  - Downloads and verifies `Aegis-Encoder v6.3`, writes a schema-validated `aegis-gw.toml` for `ollama`, `basalt`, `openai`, `anthropic`, or `gemini`, and prints ready-to-copy client integration snippets (Claude Code, Cursor, OpenWebUI, OpenAI SDK, and `aegis-gw mcp-wrap`).
+- **Visual Line-by-Line MCP Rug-Pull Diff in `/_ui` (`aegis-mcp` + `aegis-proxy`):**
+  - Persists optional canonical tool snapshots (`pinned_description`, `pinned_schema`, backward-compatible with legacy pin files) and computes a bounded pure-Rust LCS line diff (`diff_lines`) on Rug-Pull or poisoned tool quarantine, rendered directly in the Web Console `#quarantineBox` with BLAKE3 digest transitions.
+- **Official GHCR Container Publishing & Plug-and-Play Docker Compose Quickstart:**
+  - Added `publish-ghcr` job to `.github/workflows/release.yml` pushing signed OCI-labeled Distroless `nonroot` images to `ghcr.io/adrianvidal2/aegis-gw`.
+  - Pre-seeded `nonroot` (`65532:65532`) volume mountpoints in `Dockerfile` and added `deploy/docker-compose.quickstart.yml` + `deploy/quickstart.toml` for zero-manual-download startup.
+
 ## [1.0.0-rc.2] — 2026-12-28
 
 ### Upgraded Tier-1 Semantic Engine (`Aegis-Encoder-v6.3-distilled`)

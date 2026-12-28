@@ -95,6 +95,51 @@
     }
 
     code, pre, .mono { font-family: var(--mono); }
+    .rug-diff-card {
+      padding: 12px 0;
+      border-bottom: 1px dashed var(--err-border);
+    }
+    .rug-diff-card:last-child { border-bottom: none; }
+    .rug-diff-head {
+      display: flex; justify-content: space-between; align-items: flex-start;
+      gap: 10px; flex-wrap: wrap;
+    }
+    .rug-diff-meta {
+      font-size: 12px; color: var(--muted); margin-top: 4px;
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .rug-diff-details {
+      margin-top: 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .rug-diff-details > summary {
+      cursor: pointer; list-style: none;
+      padding: 7px 11px;
+      font-size: 12.5px; font-weight: 600; color: var(--text-soft);
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .rug-diff-body {
+      max-height: 230px; overflow: auto;
+      padding: 6px 0;
+      font-family: var(--mono); font-size: 12px; line-height: 1.5;
+    }
+    .rug-diff-line {
+      padding: 1px 12px; white-space: pre-wrap; word-break: break-word;
+    }
+    .rug-diff-line.removed {
+      background: var(--err-bg); color: var(--err);
+    }
+    .rug-diff-line.added {
+      background: var(--ok-bg); color: var(--ok);
+    }
+    .rug-diff-line.context {
+      color: var(--muted);
+    }
     kbd {
       font-family: var(--mono); font-size: 11px; padding: 2px 6px;
       border-radius: 6px; border: 1px solid var(--border-strong);
@@ -1692,15 +1737,38 @@
           const qBox = document.getElementById('quarantineBox');
           if (quar.length > 0) {
             qBox.style.display = 'block';
-            document.getElementById('quarantineList').innerHTML = quar.map(q => `
-              <div style="display:flex; justify-content:space-between; align-items:center; padding:9px 0; border-bottom:1px dashed var(--err-border); gap:10px;">
-                <div>
-                  <span class="badge b-err">${esc(q.server_id)}:${esc(q.tool_name)}</span>
-                  <span style="font-size:13.5px;">${esc(q.reason)}</span>
+            document.getElementById('quarantineList').innerHTML = quar.map(q => {
+              const lines = Array.isArray(q.diff_lines) ? q.diff_lines : [];
+              const addedCnt = lines.filter(l => l.kind === 'added').length;
+              const removedCnt = lines.filter(l => l.kind === 'removed').length;
+              const digestMeta = (q.expected_digest && q.actual_digest)
+                ? `<div class="rug-diff-meta"><span>Sello BLAKE3:</span> <code>${esc(q.expected_digest.slice(0, 12))}…</code> <span>→</span> <code>${esc(q.actual_digest.slice(0, 12))}…</code></div>`
+                : (q.actual_digest ? `<div class="rug-diff-meta"><span>Sello candidato:</span> <code>${esc(q.actual_digest.slice(0, 12))}…</code></div>` : '');
+              const diffHtml = lines.length ? `
+                <details class="rug-diff-details" open>
+                  <summary>
+                    <span>Cambios detectados en la definición de la herramienta (Diff)</span>
+                    <span class="mono" style="font-size:11.5px;"><span class="err">-${removedCnt}</span> · <span class="ok">+${addedCnt}</span></span>
+                  </summary>
+                  <div class="rug-diff-body">${lines.map(l => {
+                    const cls = l.kind === 'removed' ? 'removed' : (l.kind === 'added' ? 'added' : 'context');
+                    const prefix = l.kind === 'removed' ? '- ' : (l.kind === 'added' ? '+ ' : '  ');
+                    return `<div class="rug-diff-line ${cls}">${prefix}${esc(l.text)}</div>`;
+                  }).join('')}</div>
+                </details>` : '';
+              return `
+              <div class="rug-diff-card">
+                <div class="rug-diff-head">
+                  <div>
+                    <span class="badge b-err">${esc(q.server_id)}:${esc(q.tool_name)}</span>
+                    <span style="font-size:13.5px;">${esc(q.reason)}</span>
+                    ${digestMeta}
+                  </div>
+                  <button class="soft sm" ${currentAdmin.permissions.can_mutate_pins ? '' : 'disabled'} onclick="unpinTool('${esc(q.server_id)}', '${esc(q.tool_name)}')">Liberar</button>
                 </div>
-                <button class="soft sm" ${currentAdmin.permissions.can_mutate_pins ? '' : 'disabled'} onclick="unpinTool('${esc(q.server_id)}', '${esc(q.tool_name)}')">Liberar</button>
-              </div>
-            `).join('');
+                ${diffHtml}
+              </div>`;
+            }).join('');
           } else {
             qBox.style.display = 'none';
           }

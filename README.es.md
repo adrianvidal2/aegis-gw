@@ -26,7 +26,7 @@ Diseñado para proteger despliegues corporativos de LLMs y agentes **MCP** (Open
 ## Recorrido en Vivo (`v1.0.0-rc.2` · `Aegis-Encoder v6.3` · `0,0 MiB VRAM`)
 
 <p align="center">
-  <img src="docs/assets/aegis-v1-demo.gif" alt="Recorrido interactivo Consola Web Aegis-GW v1.0.0-rc.1" width="100%" />
+  <img src="docs/assets/aegis-v1-demo.gif" alt="Recorrido interactivo Consola Web Aegis-GW" width="100%" />
 </p>
 
 > Vídeo en alta resolución (`1200×860`, 891 KB H.264): [docs/assets/aegis-v1-demo.mp4](docs/assets/aegis-v1-demo.mp4) — prueba esta misma demo en local con `./scripts/start_aegis.sh --demo --web --open`.
@@ -106,46 +106,39 @@ Resultados medidos en `--release` con **`Aegis-Encoder-v6.3-distilled`** (`307M 
 
 ---
 
-## Descarga del Modelo Tier-1 (`Aegis-Encoder v6.3` en Hugging Face)
+## Inicio Rápido en 60 Segundos (`Aegis-Encoder v6.3` · `0,0 MiB VRAM`)
 
-Los pesos de producción (**`171,94 MiB` Selective-INT8 ONNX**, `0,0 MiB VRAM`, `supports_pairwise: true`, licencia Apache-2.0) están publicados en **[huggingface.co/brigogz/aegis-encoder-v6.3](https://huggingface.co/brigogz/aegis-encoder-v6.3)**:
+Los pesos de producción (**`171,94 MiB` Selective-INT8 ONNX**, `0,0 MiB VRAM`, `supports_pairwise: true`, licencia Apache-2.0) están publicados en **[huggingface.co/brigogz/aegis-encoder-v6.3](https://huggingface.co/brigogz/aegis-encoder-v6.3)**.
+
+### Opción A — Asistente `aegis-gw init` (Recomendado)
+
+Descarga y verifica por SHA-256 el preset `v6.3`, genera un `aegis-gw.toml` validado (Ollama, Basalt, OpenAI, Anthropic o Gemini) e imprime los comandos listos para conectar Claude Code, Cursor, OpenWebUI o Python SDK:
 
 ```bash
-# Opción A — Con Hugging Face CLI (recomendado)
-hf download brigogz/aegis-encoder-v6.3 --local-dir models/aegis-encoder-v6.3
-./target/release/aegis-gw model verify --dir models/aegis-encoder-v6.3
+cargo build --release --bin aegis-gw
 
-# Opción B — Descarga fail-closed verificada por SHA-256 con aegis-gw (sin dependencias externas)
-mkdir -p models/aegis-encoder-v6.3
+# 1. Asistente interactivo (o añade --non-interactive --provider ollama)
+./target/release/aegis-gw init
 
-./target/release/aegis-gw model pull \
-  --url https://huggingface.co/brigogz/aegis-encoder-v6.3/resolve/main/aegis-encoder-v1-int8.onnx \
-  --sha256 63fbdc5fbc2ab0b38594edd5b89d5426ae327288c7a560c68c9d1c710dc458cf \
-  -o models/aegis-encoder-v6.3/aegis-encoder-v1-int8.onnx
-
-./target/release/aegis-gw model pull \
-  --url https://huggingface.co/brigogz/aegis-encoder-v6.3/resolve/main/tokenizer.json \
-  --sha256 609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f \
-  -o models/aegis-encoder-v6.3/tokenizer.json
-
-./target/release/aegis-gw model pull \
-  --url https://huggingface.co/brigogz/aegis-encoder-v6.3/resolve/main/aegis_model_meta.json \
-  --sha256 7ed7bafe378d89b1e929900942366e2bb9851d08348693fe8142389452a01bc7 \
-  -o models/aegis-encoder-v6.3/aegis_model_meta.json
-
-./target/release/aegis-gw model verify --dir models/aegis-encoder-v6.3
+# 2. Arrancar Plano de Datos (:8090) + Consola Web (http://127.0.0.1:61890/_ui)
+./target/release/aegis-gw serve -c aegis-gw.toml
 ```
 
----
-
-## Uso Rápido
+### Opción B — Docker Compose Plug-and-Play (GHCR Distroless + Auto-descarga `v6.3`)
 
 ```bash
-# Modo Demo interactivo (sin necesitar Basalt ni MCP real)
+docker compose -f deploy/docker-compose.quickstart.yml up
+# Consola Web: http://127.0.0.1:61890/_ui
+```
+
+### Opción C — Modo Demo Interactivo y Descarga por Preset
+
+```bash
+# Modo Demo interactivo (sin necesitar LLM ni MCP real; incluye Diff de PII, Rug-Pull visual y HITL)
 ./scripts/start_aegis.sh --demo --web --open
 
-# O compilación y ejecución directa
-cargo test --workspace
-cargo build --release --bin aegis-gw
-./target/release/aegis-gw serve -c config/aegis-gw.example.toml
+# Descarga manual del modelo en 1 comando (fail-closed SHA-256 + idempotente)
+./target/release/aegis-gw model list
+./target/release/aegis-gw model pull --preset v6.3
+./target/release/aegis-gw model verify --dir models/aegis-encoder-v6.3
 ```

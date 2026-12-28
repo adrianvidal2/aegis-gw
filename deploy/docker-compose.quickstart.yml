@@ -1,0 +1,70 @@
+# 60-Second Plug-and-Play Quickstart for aegis-gw (Tier-1 v6.3 on CPU, 0.0 MiB GPU VRAM)
+# Usage:
+#   docker compose -f deploy/docker-compose.quickstart.yml up
+#
+# Optional: override upstream LLM URL (defaults to Ollama on host port 11434):
+#   AEGIS_UPSTREAM_URL=http://host.docker.internal:8080 docker compose -f deploy/docker-compose.quickstart.yml up
+#
+# Open Web Console: http://127.0.0.1:61890/_ui
+# Point OpenAI SDK / Cursor / OpenWebUI to: http://127.0.0.1:8090/v1
+
+services:
+  aegis-model-init:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: ghcr.io/adrianvidal2/aegis-gw:latest
+    container_name: aegis-model-init
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command:
+      - model
+      - pull
+      - --preset
+      - v6.3
+      - --dir
+      - /app/models/aegis-encoder-v6.3
+    volumes:
+      - aegis_models:/app/models
+
+  aegis-gw:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: ghcr.io/adrianvidal2/aegis-gw:latest
+    container_name: aegis-gw-quickstart
+    restart: unless-stopped
+    depends_on:
+      aegis-model-init:
+        condition: service_completed_successfully
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # Data Plane (OpenAI / Anthropic / Gemini / MCP)
+      - "127.0.0.1:8090:8090"
+      # Control Plane (Air-Gapped Web Console /_ui & Metrics)
+      - "127.0.0.1:61890:61890"
+    command:
+      - serve
+      - --config
+      - /etc/aegis-gw/quickstart.toml
+      - --basalt-url
+      - "${AEGIS_UPSTREAM_URL:-http://host.docker.internal:11434}"
+    volumes:
+      - ./quickstart.toml:/etc/aegis-gw/quickstart.toml:ro
+      - aegis_models:/app/models:ro
+      - aegis_quickstart_audit:/var/log/aegis-gw
+    environment:
+      - RUST_LOG=info,aegis_proxy=info,aegis_mcp=info
+
+volumes:
+  aegis_models:
+  aegis_quickstart_audit:

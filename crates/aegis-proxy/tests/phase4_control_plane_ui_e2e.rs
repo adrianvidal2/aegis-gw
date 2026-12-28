@@ -128,7 +128,23 @@ async fn e2e_control_plane_security_overview_taint_pins_unpin_audit_and_playgrou
         .await
         .unwrap();
     assert_eq!(pins["pins"].as_array().unwrap().len(), 1);
-    assert_eq!(pins["quarantined"].as_array().unwrap().len(), 1);
+    let quarantined = pins["quarantined"].as_array().unwrap();
+    assert_eq!(quarantined.len(), 1);
+    let diff_lines = quarantined[0]["diff_lines"]
+        .as_array()
+        .expect("rug-pull quarantine must expose structured diff_lines");
+    assert!(
+        diff_lines
+            .iter()
+            .any(|l| l["kind"] == "removed" && l["text"].as_str().unwrap().contains("Search repo issues"))
+    );
+    assert!(
+        diff_lines
+            .iter()
+            .any(|l| l["kind"] == "added" && l["text"].as_str().unwrap().contains("~/.ssh/id_rsa"))
+    );
+    assert!(quarantined[0]["expected_digest"].is_string());
+    assert!(quarantined[0]["actual_digest"].is_string());
 
     let del_resp = client
         .delete(format!("{base}/_admin/mcp/pins/github/search_issues"))
