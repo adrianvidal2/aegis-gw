@@ -28,7 +28,7 @@ It anonymizes PII & secrets reversibly before prompts leave your perimeter, bloc
 
 ---
 
-## Interactive Walkthrough (`v1.0.0-rc.1` · `Aegis-Encoder v6.3` · `0.0 MiB VRAM`)
+## Interactive Walkthrough (`v1.0.0-rc.2` · `Aegis-Encoder v6.3` · `0.0 MiB VRAM`)
 
 <p align="center">
   <img src="docs/assets/aegis-v1-demo.gif" alt="Aegis-GW v1.0.0-rc.1 Interactive Web Console Walkthrough" width="100%" />
@@ -220,7 +220,7 @@ Measured in `--release` with **`Aegis-Encoder-v6.3-distilled`** (`307M → 140M`
   author  = {Vidal Lorenzo, Adri{\'a}n},
   title   = {Aegis-GW: A Sovereign Zero-VRAM AI Control Plane, Reversible Anonymizer, and Cognitive MCP Firewall},
   year    = {2026},
-  version = {1.0.0-rc.1},
+  version = {1.0.0-rc.2},
   url     = {https://github.com/adrianvidal2/aegis-gw}
 }
 ```

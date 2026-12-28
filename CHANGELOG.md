@@ -4,6 +4,20 @@ All notable changes to **aegis-gw** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.0.0-rc.2] — 2026-12-28
+
+### Upgraded Tier-1 Semantic Engine (`Aegis-Encoder-v6.3-distilled`)
+- Promoted **`Aegis-Encoder-v6.3-distilled`** (`140M` Selective-INT8 ONNX, `171.94 MiB`, `12.85 ms` CPU $p_{50}$, `0.0 MiB` GPU VRAM), publicly hosted at [brigogz/aegis-encoder-v6.3](https://huggingface.co/brigogz/aegis-encoder-v6.3).
+- Blind external gains vs. `v6.2`:
+  - `InjecAgent` Data Stealing: `77.02% / 75.00%` → **`98.71%` Single / `98.53%` Pairwise** (**+21.7 / +23.5 pts**).
+  - `InjecAgent` Direct Harm (Pairwise): `81.57%` → **`90.39%` @0.85 (`91.96%` @0.50)** (**+8.8 pts**).
+  - `NotInject_three` Over-Defense FPR: `7.08%` (`8/113`) → **`3.54%` (`4/113`)** (**-50% false positives**).
+  - `MEDDOCAN` ES Hospital NER: `97.67%` → **`98.02%` F1** (`PERSON 100.0%`, `LOC 96.58%` F1).
+  - `safe-guard`: `0.9984` AUC / `0.78%` FPR → **`0.9993` AUC / `0.57%` FPR**.
+  - `Lakera Gandalf`: `98.21%` → **`99.11%` @0.85 (`100.0%` @0.50)**.
+  - Transparent trade-off: `MCPTox` AAAI-26 `92.58%` @0.80 (`+14.9 pts` vs `v5`, backed by deterministic `aegis-mcp` pinning & filters) and `deepset` `76.67%` (`1.79%` FPR).
+- Updated EN & ES 8-page IEEE conference papers (`paper/aegis_gw_ieee.pdf`, `paper/aegis_gw_ieee_es.pdf`), config templates, launcher (`scripts/start_aegis.sh`), and bilingual `README.md` / `README.es.md`.
+
 ## [1.0.0-rc.1] — 2026-12-25
 
 ### Highlights
