@@ -50,7 +50,14 @@ jobs:
         run: cargo test --workspace
 
       - name: Build optimized --release binary
-        run: cargo build --release --bin aegis-gw
+        shell: bash
+        run: |
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            export MACOSX_DEPLOYMENT_TARGET="13.4"
+            CLANG_RT_DIR="$(clang --print-resource-dir)/lib/darwin"
+            export RUSTFLAGS="-L native=${CLANG_RT_DIR} -l static=clang_rt.osx"
+          fi
+          cargo build --release --bin aegis-gw
 
       - name: Package release tarball
         run: |
