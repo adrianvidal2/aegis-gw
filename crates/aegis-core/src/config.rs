@@ -594,7 +594,19 @@ pub enum VisionDlpAction {
     OcrInspect,
 }
 
-/// Multimodal Vision DLP configuration (pure-Rust Layer A + pluggable CPU OCR trait Layer B).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OcrBackendKind {
+    /// No Layer-B OCR attached (Layer-A pure-Rust structural/metadata inspection only).
+    #[default]
+    None,
+    /// Call a local/sidecar HTTP OCR service (`POST ocr_endpoint` with image bytes).
+    Http,
+    /// Invoke a local OCR binary directly via stdin/stdout without a shell (e.g. `tesseract`).
+    Command,
+}
+
+/// Multimodal Vision DLP configuration (pure-Rust Layer A + pluggable CPU OCR Layer B).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionDlpConfig {
     #[serde(default = "default_true")]
@@ -623,6 +635,30 @@ pub struct VisionDlpConfig {
     /// Arm `UntrustedExternal` IFC taint whenever an image enters a Vision conversation.
     #[serde(default = "default_true")]
     pub arm_untrusted_taint_on_image: bool,
+    /// Layer-B opt-in CPU OCR backend (`none` | `http` | `command`).
+    #[serde(default)]
+    pub ocr_backend: OcrBackendKind,
+    /// Local/sidecar HTTP OCR endpoint (required when `ocr_backend = "http"`).
+    #[serde(default)]
+    pub ocr_endpoint: Option<String>,
+    /// Optional environment variable holding Bearer token for `ocr_endpoint`.
+    #[serde(default)]
+    pub ocr_api_key_env: Option<String>,
+    /// Local OCR binary invoked directly without `/bin/sh` (default `"tesseract"`).
+    #[serde(default = "default_ocr_command_bin")]
+    pub ocr_command_bin: String,
+    /// Arguments passed to `ocr_command_bin` (default `["stdin", "stdout", "-l", "spa+eng", "--psm", "6"]`).
+    #[serde(default = "default_ocr_command_args")]
+    pub ocr_command_args: Vec<String>,
+    /// Hard wall-clock timeout per OCR call in milliseconds (default 5000, range 250..=30000).
+    #[serde(default = "default_ocr_timeout_ms")]
+    pub ocr_timeout_ms: u64,
+    /// Maximum extracted OCR characters kept for Tier-0/Tier-1 inspection (default 32768).
+    #[serde(default = "default_ocr_max_output_chars")]
+    pub ocr_max_output_chars: usize,
+    /// Maximum concurrent OCR calls (CPU DoS guard, default 2).
+    #[serde(default = "default_ocr_max_concurrent")]
+    pub ocr_max_concurrent: usize,
 }
 
 fn default_vision_max_pixels() -> u64 {
@@ -630,6 +666,28 @@ fn default_vision_max_pixels() -> u64 {
 }
 fn default_vision_max_images() -> usize {
     8
+}
+fn default_ocr_command_bin() -> String {
+    "tesseract".to_string()
+}
+fn default_ocr_command_args() -> Vec<String> {
+    vec![
+        "stdin".to_string(),
+        "stdout".to_string(),
+        "-l".to_string(),
+        "spa+eng".to_string(),
+        "--psm".to_string(),
+        "6".to_string(),
+    ]
+}
+fn default_ocr_timeout_ms() -> u64 {
+    5000
+}
+fn default_ocr_max_output_chars() -> usize {
+    32_768
+}
+fn default_ocr_max_concurrent() -> usize {
+    2
 }
 
 impl Default for VisionDlpConfig {
@@ -644,6 +702,14 @@ impl Default for VisionDlpConfig {
             block_svg_scripts: true,
             block_external_image_urls: None,
             arm_untrusted_taint_on_image: true,
+            ocr_backend: OcrBackendKind::None,
+            ocr_endpoint: None,
+            ocr_api_key_env: None,
+            ocr_command_bin: default_ocr_command_bin(),
+            ocr_command_args: default_ocr_command_args(),
+            ocr_timeout_ms: default_ocr_timeout_ms(),
+            ocr_max_output_chars: default_ocr_max_output_chars(),
+            ocr_max_concurrent: default_ocr_max_concurrent(),
         }
     }
 }
@@ -1725,6 +1791,41 @@ impl AegisConfig {
                 "learning safe threshold band must satisfy 0.65 <= min_safe_threshold < max_safe_threshold <= 0.90"
             );
         }
+        if !(250..=30_000).contains(&self.dlp.vision.ocr_timeout_ms) {
+            bail!(
+                "dlp.vision.ocr_timeout_ms ({}) must be within 250..=30000 ms",
+                self.dlp.vision.ocr_timeout_ms
+            );
+        }
+        if self.dlp.vision.ocr_max_concurrent == 0 {
+            bail!("dlp.vision.ocr_max_concurrent must be >= 1");
+        }
+        match self.dlp.vision.ocr_backend {
+            OcrBackendKind::None => {}
+            OcrBackendKind::Http => {
+                let ep = self
+                    .dlp
+                    .vision
+                    .ocr_endpoint
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !(ep.starts_with("http://") || ep.starts_with("https://")) {
+                    bail!(
+                        "dlp.vision.ocr_backend = 'http' requires dlp.vision.ocr_endpoint starting with http:// or https://"
+                    );
+                }
+            }
+            OcrBackendKind::Command => {
+                let bin = self.dlp.vision.ocr_command_bin.trim();
+                let unsafe_chars = [' ', '\t', '\n', '\r', ';', '|', '&', '`', '$', '>', '<'];
+                if bin.is_empty() || bin.chars().any(|c| unsafe_chars.contains(&c)) {
+                    bail!(
+                        "dlp.vision.ocr_backend = 'command' requires a clean executable path/name in dlp.vision.ocr_command_bin (no shell metacharacters)"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1875,5 +1976,26 @@ mod tests {
 
         assert!(cfg.authenticate_admin("wrong").is_none());
         assert!(cfg.authenticate_admin("").is_none());
+    }
+
+    #[test]
+    fn vision_ocr_backend_validation_is_fail_closed() {
+        let mut cfg = AegisConfig::default();
+        cfg.dlp.vision.ocr_backend = OcrBackendKind::Http;
+        cfg.dlp.vision.ocr_endpoint = None;
+        assert!(cfg.validate().is_err(), "http backend must require endpoint");
+
+        cfg.dlp.vision.ocr_endpoint = Some("ftp://invalid".to_string());
+        assert!(cfg.validate().is_err(), "http backend must require http(s)");
+
+        cfg.dlp.vision.ocr_endpoint = Some("http://127.0.0.1:8884/ocr".to_string());
+        assert!(cfg.validate().is_ok());
+
+        cfg.dlp.vision.ocr_backend = OcrBackendKind::Command;
+        cfg.dlp.vision.ocr_command_bin = "tesseract; rm -rf /".to_string();
+        assert!(cfg.validate().is_err(), "shell metacharacters must be rejected");
+
+        cfg.dlp.vision.ocr_command_bin = "tesseract".to_string();
+        assert!(cfg.validate().is_ok());
     }
 }

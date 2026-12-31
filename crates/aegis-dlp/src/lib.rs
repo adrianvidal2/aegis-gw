@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 pub use vision::{
-    ImageFormat, ImageInspection, ImageOcrEngine, NoopOcrEngine, VisionDlpVerdict,
-    detect_image_format, evaluate_image_dlp, inspect_image_structure,
+    CommandOcrEngine, HttpOcrEngine, ImageFormat, ImageInspection, ImageOcrEngine, NoopOcrEngine,
+    VisionDlpVerdict, build_ocr_engine, detect_image_format, evaluate_image_dlp,
+    inspect_image_structure,
 };
 
 const MAX_EXTRACTED_CHARS: usize = 512 * 1024;

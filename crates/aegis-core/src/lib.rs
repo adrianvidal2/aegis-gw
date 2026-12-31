@@ -6,7 +6,7 @@ pub mod policy;
 pub use config::{
     AdminAuthConfig, AdminKeyConfig, AegisConfig, AlertSinkConfig, AlertSinkKind, AlertsConfig,
     AnonymizerConfig, AuthConfig, AuthKeyConfig, DlpConfig, GatewayMode, HaConfig, LearningConfig,
-    ManagedSecretConfig, McpConfig, McpServerConfig, MultiTurnConfig, OidcConfig,
+    ManagedSecretConfig, McpConfig, McpServerConfig, MultiTurnConfig, OcrBackendKind, OidcConfig,
     OutputGuardAction, OutputGuardConfig, PolicyConfig, SemanticConfig, ServerProfile, SiemConfig,
     SiemFormat, SiemSink, TeamDlpOverride, TeamPolicyConfig, TlsConfig, ToolArgPolicy, ToolArgRule,
     UpstreamConfig, UpstreamProvider, VaultSecretsConfig, VisionDlpAction, VisionDlpConfig,

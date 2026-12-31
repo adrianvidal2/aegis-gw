@@ -28,6 +28,7 @@ use aegis_core::{
     AdminAuthConfig, AdminIdentity, AdminRole, AegisConfig, AuthConfig, NoopSemanticDetector,
     SemanticDetector,
 };
+use aegis_dlp::{ImageOcrEngine, build_ocr_engine};
 use aegis_mcp::McpFirewall;
 use aegis_policy::{
     HitlDecisionInput, HitlQueue, LearningFeedbackRecord, LearningStore, PolicyEngine,
@@ -84,6 +85,7 @@ pub struct GatewayState {
     pub live_auth: Arc<RwLock<AuthConfig>>,
     pub live_admin_auth: Arc<RwLock<AdminAuthConfig>>,
     pub live_tier0: Arc<RwLock<Arc<Tier0Engine>>>,
+    pub live_ocr: Arc<RwLock<Arc<dyn ImageOcrEngine>>>,
     pub telemetry: Arc<TelemetryStore>,
     pub tier0: Arc<Tier0Engine>,
     pub semantic: Arc<dyn SemanticDetector>,
@@ -187,6 +189,9 @@ impl GatewayState {
         let live_auth = Arc::new(RwLock::new(config.auth.clone()));
         let live_admin_auth = Arc::new(RwLock::new(config.admin_auth.clone()));
         let live_tier0 = Arc::new(RwLock::new(Arc::clone(&tier0)));
+        let ocr_engine = build_ocr_engine(&config.dlp.vision)
+            .context("failed to initialize Vision DLP Layer-B OCR engine")?;
+        let live_ocr = Arc::new(RwLock::new(ocr_engine));
 
         Ok(Arc::new(Self {
             config,
@@ -196,6 +201,7 @@ impl GatewayState {
             live_auth,
             live_admin_auth,
             live_tier0,
+            live_ocr,
             telemetry,
             tier0,
             semantic,
@@ -219,6 +225,13 @@ impl GatewayState {
         self.live_tier0
             .read()
             .expect("live_tier0 rwlock poisoned")
+            .clone()
+    }
+
+    pub fn current_ocr(&self) -> Arc<dyn ImageOcrEngine> {
+        self.live_ocr
+            .read()
+            .expect("live_ocr rwlock poisoned")
             .clone()
     }
 
@@ -262,6 +275,8 @@ impl GatewayState {
             Tier0Engine::new(&new_cfg.anonymizer)
                 .context("hot-reload failed to rebuild Tier-0 engine")?,
         );
+        let new_ocr = build_ocr_engine(&new_cfg.dlp.vision)
+            .context("hot-reload failed to rebuild Vision DLP OCR engine")?;
 
         let summary = ReloadSummary {
             auth_keys_count: new_cfg.auth.keys.len(),
@@ -281,6 +296,9 @@ impl GatewayState {
         }
         if let Ok(mut g) = self.live_tier0.write() {
             *g = new_tier0;
+        }
+        if let Ok(mut g) = self.live_ocr.write() {
+            *g = new_ocr;
         }
         self.policy.reload_config(new_cfg.policy);
         self.span_cache.clear();

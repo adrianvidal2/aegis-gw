@@ -106,6 +106,20 @@ block_embedded_secrets = true
 scan_documents_for_xpia = true
 allow_unreadable_attachments = false # Fail-closed ante PDFs escaneados sin texto o cifrados
 
+# Vision DLP Multimodal (Capa A puro Rust anti Pixel-Bomb/SVG/EXIF + Capa B OCR opt-in)
+[dlp.vision]
+enabled = true
+action = "allow"                     # "allow" (Capa A) | "block" | "ocr_inspect" (exige Capa B)
+max_image_pixels = 25000000          # 25 MP anti Pixel-Bomb sin descomprimir bitmap
+block_svg_scripts = true
+block_external_image_urls = true     # Bloquea URLs remotas no inspeccionables en producción
+arm_untrusted_taint_on_image = true
+ocr_backend = "none"                 # "none" | "http" (sidecar) | "command" (tesseract local)
+# ocr_endpoint = "http://ocr-sidecar.aegis.svc.cluster.local:8884/ocr"
+# ocr_api_key_env = "AEGIS_OCR_TOKEN"
+# ocr_timeout_ms = 5000
+# ocr_max_concurrent = 2
+
 # Políticas y presupuestos diarios por departamento (omitir `daily_token_budget` o poner 0 = ilimitado)
 # [policy.teams.clinical]
 # force_mode = "hybrid"

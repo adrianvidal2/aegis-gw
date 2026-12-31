@@ -170,3 +170,108 @@ kubectl create secret generic aegis-gw-secrets \
 # 2. Instalar chart endurecido (2+ réplicas, HPA, PDB, NetworkPolicy, readOnlyRootFilesystem, Redis HA cifrado XChaCha20)
 helm upgrade --install aegis ./deploy/helm/aegis-gw -f ./deploy/helm/aegis-gw/values.yaml
 ```
+
+---
+
+## 7. Agentes LangGraph / LangChain / CrewAI
+
+Enruta cualquier grafo agéntico Python manteniendo la propagación de *taint* IFC y la memoria de sesión multiturno (*Crescendo* + *Split-Payload*) mediante `X-Session-Id` y `X-Engagement-Id`:
+
+```python
+from langchain_openai import ChatOpenAI
+
+llm = ChatOpenAI(
+    model="qwen4",
+    base_url="http://127.0.0.1:8090/v1",
+    api_key="tu_api_key_aegis",
+    default_headers={
+        "X-Session-Id": "langgraph-thread-042",
+        "X-Engagement-Id": "cliente-ibex-2026",
+        "X-GW-Mode": "hybrid",
+    },
+)
+```
+
+Si tus nodos invocan herramientas MCP locales, envuelve el comando con `aegis-gw mcp-wrap --server <id> --session langgraph-thread-042 -c aegis-gw.toml -- <cmd>` para compartir la misma frontera de seguridad.
+
+---
+
+## 8. Vision DLP Capa B con OCR Local Opt-In (`0,0 MiB VRAM`)
+
+La Capa A (puro Rust, cero dependencias) bloquea *Pixel-Bombs*, SVG con `<script>`/`<!ENTITY>` y secretos/XPIA en metadatos PNG/JPEG por defecto. Para inspeccionar además texto incrustado en capturas de pantalla o escaneos sin engordar el binario Distroless, activa la **Capa B** en `aegis-gw.toml`:
+
+```toml
+[dlp.vision]
+enabled = true
+action = "ocr_inspect"                 # fail-closed si el backend OCR no responde o vence el timeout
+ocr_backend = "http"                   # "none" | "http" (sidecar) | "command" (tesseract local sin shell)
+ocr_endpoint = "http://ocr-sidecar:8884/ocr"
+# ocr_api_key_env = "AEGIS_OCR_TOKEN"  # opcional: cabecera Authorization: Bearer
+ocr_timeout_ms = 5000                  # corte estricto (250..=30000 ms)
+ocr_max_output_chars = 32768
+ocr_max_concurrent = 2                 # semáforo anti-DoS CPU
+```
+
+Alternativa sin contenedor sidecar en servidor Linux con `tesseract-ocr` instalado en el host:
+
+```toml
+[dlp.vision]
+enabled = true
+action = "ocr_inspect"
+ocr_backend = "command"
+ocr_command_bin = "tesseract"
+ocr_command_args = ["stdin", "stdout", "-l", "spa+eng", "--psm", "6"]
+ocr_timeout_ms = 5000
+```
+
+---
+
+## 9. Gate Ofensivo en GitHub Actions (SARIF 2.1.0 + Code Scanning)
+
+Añade una auditoría ofensiva automática de 6 familias en cualquier repositorio con visibilidad directa en la pestaña **Security → Code Scanning** de GitHub:
+
+```yaml
+name: Aegis-GW Red-Team Gate
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  aegis-redteam:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run Aegis-GW Red-Team Audit (SARIF 2.1.0)
+        run: |
+          docker run --rm -v "$PWD:/work" ghcr.io/adrianvidal2/aegis-gw:latest \
+            redteam --out-sarif /work/aegis-redteam.sarif --fail-on-bypass
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: aegis-redteam.sarif
+          category: aegis-gw-redteam
+```
+
+---
+
+## 10. Verificación Criptográfica Supply-Chain (Cosign, SLSA y SPDX SBOM)
+
+Todas las releases (`v1.2.0+`) incluyen binarios multi-arquitectura (`linux-x86_64`, `linux-arm64`, `darwin-arm64`), SBOM **SPDX JSON**, **GitHub SLSA Build Provenance** e imagen Distroless multi-arch (`linux/amd64`, `linux/arm64`) firmada sin clave con **Sigstore Cosign**:
+
+```bash
+# 1. Integridad SHA-256 de los artefactos de release
+sha256sum -c SHA256SUMS
+
+# 2. Verificar procedencia SLSA de cualquier tarball
+gh attestation verify aegis-gw-v1.2.0-linux-x86_64.tar.gz --repo adrianvidal2/aegis-gw
+
+# 3. Verificar firma keyless Sigstore Cosign de la imagen Distroless en GHCR
+cosign verify ghcr.io/adrianvidal2/aegis-gw:v1.2.0 \
+  --certificate-identity-regexp="^https://github.com/adrianvidal2/aegis-gw/" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
+
+# 4. Verificar procedencia SLSA directamente sobre la imagen OCI
+gh attestation verify oci://ghcr.io/adrianvidal2/aegis-gw:v1.2.0 --repo adrianvidal2/aegis-gw
+```

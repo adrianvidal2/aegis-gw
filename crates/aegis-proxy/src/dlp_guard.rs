@@ -8,7 +8,7 @@ use aegis_core::{
     VisionDlpAction,
 };
 use aegis_dlp::{
-    DlpVerdict, NoopOcrEngine, VisionDlpVerdict, evaluate_document_dlp, evaluate_image_dlp,
+    DlpVerdict, VisionDlpVerdict, evaluate_document_dlp, evaluate_image_dlp,
 };
 use aegis_telemetry::{AlertEvent, EventLevel, RequestPhase};
 use axum::body::Body;
@@ -145,12 +145,13 @@ pub(crate) async fn inspect_inline_attachments(
                             )
                         })?;
 
+                    let ocr_engine = state.current_ocr();
                     match evaluate_image_dlp(
                         media_type.as_deref(),
                         &bytes,
                         &tier0,
                         state.semantic.as_ref(),
-                        &NoopOcrEngine,
+                        ocr_engine.as_ref(),
                         &state.config.dlp,
                         dlp_override,
                         state.config.server.profile,

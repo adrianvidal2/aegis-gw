@@ -4,6 +4,26 @@ All notable changes to **aegis-gw** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — 2026-12-31
+
+### Added — Vision DLP Layer-B OCR Backends (`aegis-core`, `aegis-dlp`, `aegis-proxy`)
+- Upgraded `ImageOcrEngine` to non-blocking `#[async_trait]` and implemented two production opt-in CPU OCR backends (`[dlp.vision].ocr_backend`):
+  - **`HttpOcrEngine` (`ocr_backend = "http"`):** Calls a local/sidecar HTTP OCR service (`POST ocr_endpoint` with real `Content-Type` and optional `ocr_api_key_env` Bearer auth), bounded response size, concurrency semaphore (`ocr_max_concurrent`), and strict timeout (`ocr_timeout_ms`), parsing both JSON (`text` / `extracted_text` / `ocr_text`) and plain text.
+  - **`CommandOcrEngine` (`ocr_backend = "command"`):** Invokes a local OCR binary (e.g. `tesseract`) directly without `/bin/sh` (shell metacharacters rejected fail-closed by `AegisConfig::validate()`), enforcing `kill_on_drop(true)` hard wall-clock timeouts and bounded stdout.
+- Wired `live_ocr` into `GatewayState` (`aegis-proxy`) with zero-downtime `SIGHUP` / `/_admin/reload` hot-reload support while keeping the Distroless container at `63 MiB` with zero C++ dependencies linked into the binary.
+
+### Added — Multi-Architecture Releases & Enterprise Supply-Chain Verification
+- **Native Multi-Architecture Releases (`.github/workflows/release.yml`):**
+  - Publishes native tested release tarballs for **`linux-x86_64`**, **`linux-arm64`**, and **`darwin-arm64` (macOS Apple Silicon)** alongside a unified `SHA256SUMS` and **SPDX JSON SBOM** (`aegis-gw-v1.2.0-sbom.spdx.json`).
+  - Publishes a native multi-arch **`linux/amd64` + `linux/arm64`** Distroless OCI image to `ghcr.io/adrianvidal2/aegis-gw` with embedded SBOM & provenance.
+  - Signs every GHCR container keyless with **Sigstore Cosign (OIDC)** and attaches **GitHub SLSA Build Provenance Attestations** to both release tarballs and OCI images (verification commands documented in `SECURITY.md` and `docs/INTEGRATIONS.md`).
+- **CI Offensive Security Gate (`.github/workflows/ci.yml`):**
+  - Runs `aegis-gw redteam --out-sarif aegis-redteam.sarif --fail-on-bypass` on every push/PR and uploads SARIF 2.1.0 findings directly to **GitHub Code Scanning** (`github/codeql-action/upload-sarif@v3`), plus validates `deploy/quickstart.toml`.
+
+### Updated — IEEE Research Papers (EN & ES) & Last-Mile Integration Guides
+- Updated and recompiled both 9-page IEEE papers (`paper/aegis_gw_ieee.pdf` & `paper/aegis_gw_ieee_es.pdf`) with Multi-Turn Crescendo/Split-Payload, MCP Anti-Prerequisite-Chaining & Per-Argument Policies, Multimodal Vision DLP Layer A+B, `aegis-gw redteam` (SARIF 2.1.0), and **`GuardRL` GRPO Co-Evolution + `Aegis-Encoder v6.4`** results (13 blind external benchmarks + GuardRL R1/R2 adaptive trials).
+- Expanded `docs/INTEGRATIONS.md` with copy-paste recipes for **LangGraph/LangChain/CrewAI**, **Vision DLP Layer-B Sidecar/Tesseract OCR**, **GitHub Actions SARIF Gate**, and **Cosign/SLSA verification**.
+
 ## [1.1.0] — 2026-12-31
 
 ### Added — Built-in Offensive Red-Team CLI (`aegis-gw redteam` & `redteam-oracle`)

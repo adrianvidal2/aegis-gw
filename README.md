@@ -16,19 +16,19 @@
 
 ---
 
-**`aegis-gw`** is a high-performance security and privacy gateway written in **pure Rust** (`35,315 LoC`, 12 crates, **98/98 tests**, **63 MiB** Distroless non-root container, zero OpenSSL) that sits between enterprise users/agents and any LLM or MCP server.
+**`aegis-gw`** is a high-performance security and privacy gateway written in **pure Rust** (`41,038 LoC`, 12 crates, **100+ tests**, multi-arch `amd64`/`arm64` **63 MiB** Distroless non-root container signed keyless with **Sigstore Cosign + SLSA + SPDX SBOM**, zero OpenSSL) that sits between enterprise users/agents and any LLM or MCP server.
 
 It anonymizes PII & secrets reversibly before prompts leave your perimeter, blocks prompt injection & MCP tool poisoning with a **140M local ONNX model hardened via `GuardRL` GRPO co-evolution running strictly on CPU (`0.0 MiB GPU VRAM`, `14.4 ms` p50)**, enforces deterministic Information Flow Control (**Lethal Trifecta Breaker**), inspects uploaded documents & images in pure Rust, audits your own deployment with **`aegis-gw redteam` (SARIF 2.1.0)**, and seals every decision in a **BLAKE3 hash-chained audit ledger**.
 
 ### Why `aegis-gw`?
 - **0.0 MiB GPU VRAM:** Never steals GPU memory from your local LLM inference engines (`vLLM`, `llama.cpp`, `Basalt`, `Ollama`). Runs semantic NER + XPIA + MCP detection in `~13 ms` on CPU (`Selective-INT8`).
 - **True Multi-Provider Drop-In Proxy:** Native wire support for **OpenAI** (`/v1/chat/completions`, `/v1/responses`, `/v1/files`), **Azure OpenAI**, **Google Gemini / Vertex AI**, **Anthropic** (`/v1/messages`), and **MCP** (Streamable HTTP + STDIO wrapper `aegis-gw mcp-wrap`).
-- **Reversible Privacy + Pure-Rust Document DLP:** In-memory `XChaCha20-Poly1305` vault (with client-encrypted Redis/Valkey HA sync) rehydrates split SSE streams byte-for-byte; extracts PDF, DOCX, XLSX, PPTX, CSV & JSON with anti-Zip-Bomb limits and fail-closed production guards.
-- **Built for Real Enterprise & Security Teams:** Local RBAC + optional OIDC/JWKS, native `rustls` TLS/mTLS, per-team FinOps token budgets, SIEM (Splunk HEC / Wazuh CEF), Slack/Teams/HMAC webhooks, `security_audit_mode` + `X-Engagement-Id` isolation for pentesting firms, opt-in HITL Active Learning, and an air-gapped human-friendly Web Console (`/_ui`) + Terminal TUI (`aegis-gw top`).
+- **Reversible Privacy + Pure-Rust Document & Multimodal Vision DLP:** In-memory `XChaCha20-Poly1305` vault (with client-encrypted Redis/Valkey HA sync) rehydrates split SSE streams byte-for-byte; extracts PDF, DOCX, XLSX, PPTX, CSV & JSON with anti-Zip-Bomb limits; inspects OpenAI/Anthropic/Gemini images (Layer-A anti-Pixel-Bomb/SVG/EXIF + opt-in Layer-B non-blocking HTTP/Command CPU OCR).
+- **Built for Real Enterprise & Security Teams:** Native multi-arch releases (`linux-x86_64`, `linux-arm64`, `darwin-arm64` Apple Silicon), Cosign + SLSA + SPDX SBOM supply-chain verification, local RBAC + optional OIDC/JWKS, native `rustls` TLS/mTLS, per-team FinOps budgets, SIEM (Splunk HEC / Wazuh CEF), Slack/Teams/HMAC webhooks, `security_audit_mode` + `X-Engagement-Id` isolation, built-in `aegis-gw redteam` (SARIF 2.1.0 Code Scanning gate), and an air-gapped Web Console (`/_ui`) + Terminal TUI (`aegis-gw top`).
 
 ---
 
-## Interactive Walkthrough (`v1.1.0` · `Aegis-Encoder v6.4` · `0.0 MiB VRAM`)
+## Interactive Walkthrough (`v1.2.0` · `Aegis-Encoder v6.4` · `0.0 MiB VRAM`)
 
 <p align="center">
   <img src="docs/assets/aegis-v1-demo.gif" alt="Aegis-GW Interactive Web Console Walkthrough" width="100%" />
@@ -65,7 +65,7 @@ flowchart LR
 Pulls & SHA-256-verifies **`Aegis-Encoder v6.4`** (`171.94 MiB`, `0.0 MiB VRAM`), generates a validated `aegis-gw.toml` for **Ollama, Basalt, OpenAI, Anthropic, or Gemini**, and prints copy-paste client snippets:
 
 ```bash
-# Build from source (or unpack the prebuilt Linux x86_64 tarball from GitHub Releases)
+# Build from source (or unpack prebuilt linux-x86_64 / linux-arm64 / darwin-arm64 tarballs from GitHub Releases)
 cargo build --release --bin aegis-gw
 
 # 1. Interactive 60-second setup (or pass --non-interactive --provider ollama)
@@ -208,15 +208,16 @@ Measured in `--release` with **`Aegis-Encoder-v6.4-distilled`** (`307M → 140M`
 ./target/release/aegis-gw learning recommendations --input aegis-learning-feedback.jsonl
 ```
 
-- **Docker Distroless (`63 MiB` non-root):** [Dockerfile](Dockerfile) & [deploy/docker-compose.yml](deploy/docker-compose.yml)
+- **Docker Distroless Multi-Arch (`63 MiB` `amd64`/`arm64`, Cosign-signed + SLSA):** [Dockerfile](Dockerfile) & [deploy/docker-compose.yml](deploy/docker-compose.yml)
 - **Kubernetes Helm Chart:** [deploy/helm/aegis-gw](deploy/helm/aegis-gw/Chart.yaml)
 - **Systemd Service:** [deploy/aegis-gw.service](deploy/aegis-gw.service)
+- **Supply-Chain Verification (`cosign verify` / `gh attestation verify`):** [SECURITY.md](SECURITY.md) & [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)
 
 ---
 
 ## Research Papers, Security & License
 
-- **IEEE Conference Paper (8 pages):** [English PDF](paper/aegis_gw_ieee.pdf) · [Spanish PDF](paper/aegis_gw_ieee_es.pdf)
+- **IEEE Conference Paper (9 pages, updated for `GuardRL` + `v6.4`):** [English PDF](paper/aegis_gw_ieee.pdf) · [Spanish PDF](paper/aegis_gw_ieee_es.pdf)
 - **Security Policy & Production Invariants:** [SECURITY.md](SECURITY.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **License:** [Apache-2.0](LICENSE)
@@ -226,7 +227,7 @@ Measured in `--release` with **`Aegis-Encoder-v6.4-distilled`** (`307M → 140M`
   author  = {Vidal Lorenzo, Adri{\'a}n},
   title   = {Aegis-GW: A Sovereign Zero-VRAM AI Control Plane, Reversible Anonymizer, and Cognitive MCP Firewall},
   year    = {2026},
-  version = {1.1.0},
+  version = {1.2.0},
   url     = {https://github.com/adrianvidal2/aegis-gw}
 }
 ```

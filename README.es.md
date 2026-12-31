@@ -15,7 +15,7 @@
 
 ---
 
-Escrito en **Rust puro** (`35.315 LoC` en 12 crates · **98/98 tests** · imagen Docker Distroless de **63 MiB**, cero OpenSSL).
+Escrito en **Rust puro** (`41.038 LoC` en 12 crates · **100+ tests** · binarios `linux-x86_64`, `linux-arm64` y `darwin-arm64` · imagen Docker Distroless multi-arch de **63 MiB** firmada con **Sigstore Cosign + SLSA + SBOM SPDX**, cero OpenSSL).
 
 Diseñado para proteger despliegues corporativos de LLMs y agentes **MCP** (OpenAI Chat & `/v1/responses`, **Azure OpenAI**, **Google Gemini / Vertex AI**, Anthropic `/v1/messages` y motores locales soberanos como **Basalt** sobre NVIDIA Blackwell `sm_120`) consumiendo **`0,0 MiB de VRAM`**, **`< 1 ms` de overhead con caché BLAKE3** y **`12,85 ms p50`** en inferencia neuronal **Selective-INT8** con **Pairwise Task-Drift** en CPU.
 
@@ -23,7 +23,7 @@ Diseñado para proteger despliegues corporativos de LLMs y agentes **MCP** (Open
 
 ---
 
-## Recorrido en Vivo (`v1.1.0` · `Aegis-Encoder v6.4` · `0,0 MiB VRAM`)
+## Recorrido en Vivo (`v1.2.0` · `Aegis-Encoder v6.4` · `0,0 MiB VRAM`)
 
 <p align="center">
   <img src="docs/assets/aegis-v1-demo.gif" alt="Recorrido interactivo Consola Web Aegis-GW" width="100%" />
@@ -72,13 +72,13 @@ Diseñado para proteger despliegues corporativos de LLMs y agentes **MCP** (Open
   - **`aegis-tier0`:** escáner determinista ReDoS-proof (`< 100 μs`) con validación matemática (DNI/NIE/CIF/NUSS/IBAN/Luhn con recorte exacto de prefijo), claves PEM/SSH, credenciales en URL, tokens modernos (`glpat-`, `hf_`, `npm_`, `pypi-`, `whsec_`, `pplx-`, `SG.`), entropía de Shannon, IPs privadas RFC1918 + IPv6 y **motor determinista anti-evasión** (homoglifos cirílicos/griegos, ASCII *fullwidth*, alfabetos matemáticos Unicode, decodificación acotada Base64 y `%XX` URL).
   - **`aegis-tier1` (`ort` ONNX Runtime Selective-INT8 en CPU, `0,0 MiB VRAM`):** **`Aegis-Encoder-v6.4-distilled`** (307M → 140M KL-distilled endurecido mediante **`GuardRL` GRPO co-evolutivo** en [training/guardrl_grpo/](training/guardrl_grpo/README.md), `171,9 MiB`, `14,4 ms p50` CPU) con soporte nativo **Pairwise Task-Drift** (`[CLS] USER_GOAL [SEP] UNTRUSTED_DATA [SEP]`), `0,0 %` ASR en Holdout ciego GuardRL R1 (`84/84` bloqueados), `1,39 %` en Ronda 2 adaptativa, **`99,26 %`** pareado en `InjecAgent Data Stealing`, **`95,10 %`** pareado en `Direct Harm`, **`95,67 %`** en `MCPTox` AAAI-26 y `97,92 %` F1 en `MEDDOCAN` clínico español.
   - **`aegis-bench` (`aegis-gw redteam` + `redteam-oracle`):** auditoría ofensiva integrada de 6 familias con salida **SARIF 2.1.0** para GitHub Code Scanning, `--fail-on-bypass` para CI y servidor oráculo loopback (`POST /score_batch`, `0 MiB VRAM`) para entrenamiento adversario RL.
-  - **`aegis-dlp` + Output Guardrails:** extracción documental en **Rust puro** (PDF texto + metadatos `/Info`, DOCX, XLSX, PPTX, CSV, JSON) con escudo anti **Zip-Bomb**, bloqueo *fail-closed* de adjuntos ilegibles en producción, prevención de exfiltración por imágenes Markdown (`![alt](https://evil.io/...)`) incluso partidas en streaming SSE y purgado de secretos nuevos emitidos por el LLM.
+  - **`aegis-dlp` + Vision DLP + Output Guardrails:** extracción documental en **Rust puro** (PDF texto + metadatos `/Info`, DOCX, XLSX, PPTX, CSV, JSON) con escudo anti **Zip-Bomb**; **Vision DLP multimodal** en OpenAI/Anthropic/Gemini (Capa A estructural anti Pixel-Bomb/SVG/EXIF + Capa B OCR CPU opt-in no bloqueante `http` sidecar o `command` sin shell); prevención de exfiltración por imágenes Markdown incluso partidas en SSE y purgado de secretos nuevos.
   - **`aegis-vault`:** bóveda efímera RAM `XChaCha20-Poly1305` + `zeroize`, replicación HA cifrada en cliente sobre Redis/Valkey, **aislamiento criptográfico por proyecto/cliente (`X-Engagement-Id`)** y **SecretBroker Zero-Exposure** con *Canary Exfiltration Trap*.
   - **`aegis-policy`:** *Information Flow Control* (**Lethal Trifecta Breaker** determinista), anti *Unicode Tag / BiDi smuggling*, cola **HITL** *fail-closed*, **perfil `security_audit_mode`** para consultoras de ciberseguridad/pentesting y **HITL Active Learning** opt-in con calibrador Beta-Binomial acotado `[0.65, 0.90]` (`GET /_admin/learning/recommendations`, `aegis-gw learning export`).
   - **`aegis-mcp`:** cuarentena anti *Tool Poisoning*, pinning criptográfico `BLAKE3` anti *Rug-Pull* y *Cross-Server Shadowing*, bloqueo de `sampling/createMessage` inverso y *Argument Guard* (Path Traversal, archivos sensibles y SSRF).
 - **Plano de Control (`127.0.0.1:61890`) y Madurez Empresarial:**
   - **RBAC Local + OIDC/JWKS opcional:** roles `admin`, `soc_analyst` y `auditor`, TLS 1.3 / mTLS nativo (`rustls`), `/healthz` + `/readyz`, drenado `SIGTERM`, recarga en caliente `SIGHUP` / `/_admin/reload`, presupuestos FinOps por equipo, SIEM (Splunk HEC / Wazuh CEF), alertas HMAC-SHA256/Slack/Teams, ledger rotativo BLAKE3 e **Informes de Cumplimiento DPO filtrables por cliente (`?engagement=<id>`)**.
-  - **Contenedor Distroless endurecido (`63 MiB`):** imagen `gcr.io/distroless/cc-debian13:nonroot`, `--read-only`, verificada en despliegue real de 2 réplicas HA + Redis ([scripts/verify_docker_ha.sh](scripts/verify_docker_ha.sh)) y Helm Chart en [deploy/helm/aegis-gw](deploy/helm/aegis-gw/Chart.yaml).
+  - **Contenedor Distroless multi-arch endurecido (`63 MiB`, `amd64`/`arm64`, firmado con Cosign + SLSA + SBOM SPDX):** imagen `gcr.io/distroless/cc-debian13:nonroot`, `--read-only`, verificada en despliegue real de 2 réplicas HA + Redis ([scripts/verify_docker_ha.sh](scripts/verify_docker_ha.sh)), Helm Chart en [deploy/helm/aegis-gw](deploy/helm/aegis-gw/Chart.yaml) y verificación criptográfica en [SECURITY.md](SECURITY.md).
 
 ---
 
