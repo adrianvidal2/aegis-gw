@@ -3,17 +3,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aegis_core::{
-    EntityKind, GatewayMode, MtlsPeerIdentity, Priority, ServerProfile, TeamPolicyConfig,
-    UpstreamProvider,
+    GatewayMode, MtlsPeerIdentity, ServerProfile, TeamPolicyConfig, UpstreamProvider,
 };
 use aegis_telemetry::{
-    AlertEvent, EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord,
-    resolve_local_tcp_peer,
+    AlertEvent, EventLevel, RequestPhase, TraceDiffRecord, resolve_local_tcp_peer,
 };
 use aegis_vault::StreamRehydrator;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Extension, Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -27,10 +25,9 @@ use crate::azure::is_safe_azure_segment;
 use crate::dlp_guard::{inspect_inline_attachments, is_session_tainted, session_known_values};
 use crate::output_guard::apply_output_guard;
 use crate::pipeline::{
-    attach_aegis_headers, enforce_team_ingress_policy, extract_engagement_id, json_error,
-    parse_mode_header, policy_blocked_error, record_blocked_ingress, resolve_identity_fast,
-    resolve_session_id, scan_and_optionally_anonymize, scope_session_with_engagement,
-    truncate_preview,
+    IngressSummary, LlmIngressCtx, LlmIngressOptions, ScanAccum, ScanError, TextFieldMeta,
+    TextScanScope, attach_aegis_headers, json_error, policy_blocked_error, prepare_llm_ingress,
+    record_blocked_ingress, scan_and_optionally_anonymize, truncate_preview,
 };
 use crate::scheduler::SchedulerError;
 use crate::sse_rehydrate::MAX_SSE_LINE_BYTES;
@@ -54,8 +51,6 @@ pub async fn handle_gemini_generate(
     headers: HeaderMap,
     body_bytes: Bytes,
 ) -> Response {
-    let ingress_start = Instant::now();
-
     // Reject `?key=...` in production profile to prevent secret leakage into HTTP access logs
     if state.config.server.profile == ServerProfile::Production
         && query.key.as_deref().is_some_and(|k| !k.trim().is_empty())
@@ -78,7 +73,7 @@ pub async fn handle_gemini_generate(
             format!("invalid Gemini model name: '{model_raw}'"),
         );
     }
-    let stream = match action {
+    let stream_flag = match action {
         "generateContent" => false,
         "streamGenerateContent" => true,
         other => {
@@ -88,85 +83,55 @@ pub async fn handle_gemini_generate(
             );
         }
     };
-    let model = model_raw.to_string();
 
-    let (identity, needs_async_peer_lookup, key_priority, key_max_tokens_cap, key_rpm_limit) =
-        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)).await {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-
-    if let Some(rpm) = key_rpm_limit
-        && let Err(retry_after) = state.rpm_limiter.check_and_record(&identity.user, rpm)
+    let LlmIngressCtx {
+        ingress_start,
+        identity,
+        needs_async_peer_lookup,
+        key_max_tokens_cap,
+        mut payload,
+        model,
+        stream,
+        priority,
+        effective_mode,
+        team_policy,
+        engagement_id,
+        session_id,
+    } = match prepare_llm_ingress(
+        &state,
+        peer_addr,
+        mtls.map(|Extension(m)| m),
+        &headers,
+        &body_bytes,
+        LlmIngressOptions {
+            model_override: Some(model_raw.to_string()),
+            default_model: "gemini-default",
+            stream_override: Some(stream_flag),
+            route_label: Some("Gemini"),
+        },
+    )
+    .await
     {
-        let mut resp = json_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            format!("rate limit exceeded ({rpm} rpm); retry after {retry_after}s"),
-        );
-        if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, v);
-        }
-        return resp;
-    }
-
-    let mut payload: Value = match serde_json::from_slice(&body_bytes) {
-        Ok(v) => v,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                format!("invalid JSON body: {err}"),
-            );
-        }
-    };
-
-    let priority = headers
-        .get("x-gw-priority")
-        .and_then(|v| v.to_str().ok())
-        .and_then(Priority::from_header_str)
-        .unwrap_or(key_priority);
-
-    let requested_mode = headers
-        .get("x-gw-mode")
-        .and_then(|v| v.to_str().ok())
-        .and_then(parse_mode_header)
-        .unwrap_or_else(|| state.config.routing.default_mode.clone());
-
-    let (effective_mode, team_policy) =
-        match enforce_team_ingress_policy(&state, &identity, &model, requested_mode) {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-
-    let engagement_id = match extract_engagement_id(&headers) {
-        Ok(v) => v,
+        Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    let session_id = scope_session_with_engagement(
-        resolve_session_id(&headers, &identity, &payload),
-        engagement_id.as_deref(),
-    );
-    if let Some(ref ha) = state.ha_sync {
-        ha.pull_vault_if_missing(&state.vault, &session_id).await;
-    }
+
+    let ingress_summary = IngressSummary {
+        identity: &identity,
+        model: &model,
+        mode: effective_mode.clone(),
+        priority,
+        stream,
+        ingress_start,
+        engagement_id: engagement_id.as_deref(),
+    };
 
     // Inspect inline document attachments (`inlineData` base64 docs) via aegis-dlp
     if let Err((rule, reason)) =
         inspect_inline_attachments(&state, &session_id, &payload, team_policy.as_ref()).await
     {
         let req_id = state.telemetry.next_request_id();
-        record_blocked_ingress(
-            &state,
-            "Gemini",
-            req_id,
-            &identity,
-            &model,
-            priority,
-            effective_mode,
-            stream,
-            ingress_start,
-            rule,
-            &reason,
-        );
+        record_blocked_ingress(&state, "Gemini", req_id, &ingress_summary, rule, &reason);
         return policy_blocked_error(rule, &reason, "deny");
     }
 
@@ -204,24 +169,16 @@ pub async fn handle_gemini_generate(
                         && tp.is_tool_denied(name)
                     {
                         let req_id = state.telemetry.next_request_id();
+                        let reason = format!("tool '{name}' is denied by team policy");
                         record_blocked_ingress(
                             &state,
                             "Gemini",
                             req_id,
-                            &identity,
-                            &model,
-                            priority,
-                            effective_mode.clone(),
-                            stream,
-                            ingress_start,
+                            &ingress_summary,
                             "team_policy:denied_tool",
-                            &format!("tool '{name}' is denied by team policy"),
+                            &reason,
                         );
-                        return policy_blocked_error(
-                            "team_policy:denied_tool",
-                            &format!("tool '{name}' is denied by team policy"),
-                            "deny",
-                        );
+                        return policy_blocked_error("team_policy:denied_tool", &reason, "deny");
                     }
                     let desc = decl
                         .get("description")
@@ -246,12 +203,7 @@ pub async fn handle_gemini_generate(
                                 &state,
                                 "Gemini",
                                 req_id,
-                                &identity,
-                                &model,
-                                priority,
-                                effective_mode.clone(),
-                                stream,
-                                ingress_start,
+                                &ingress_summary,
                                 "tier1:tool_poisoning",
                                 &reason,
                             );
@@ -271,48 +223,36 @@ pub async fn handle_gemini_generate(
         String::new()
     };
 
-    let mut redaction_summaries: Vec<RedactionSummary> = Vec::new();
-    let mut detected_kinds: Vec<EntityKind> = Vec::new();
-    let mut tier0_us: u64 = 0;
-    let mut vault_us: u64 = 0;
+    let mut scan_accum = ScanAccum::default();
     let do_anonymize = matches!(effective_mode, GatewayMode::Anonymize | GatewayMode::Hybrid);
-
-    match inspect_and_anonymize_gemini_payload(
-        &state,
-        &session_id,
-        &mut payload,
+    let scan_scope = TextScanScope {
+        session_id: &session_id,
+        team_policy: team_policy.as_ref(),
         do_anonymize,
-        team_policy.as_ref(),
-        &mut redaction_summaries,
-        &mut detected_kinds,
-        &mut tier0_us,
-        &mut vault_us,
-    )
-    .await
+    };
+
+    match inspect_and_anonymize_gemini_payload(&state, scan_scope, &mut payload, &mut scan_accum)
+        .await
     {
         Ok(changed) => {
             if changed {
                 modified_payload = true;
             }
         }
-        Err((rule, reason, decision)) => {
+        Err(err) => {
+            let (rule, reason, decision) = err.into_policy_tuple();
             let req_id = state.telemetry.next_request_id();
-            record_blocked_ingress(
-                &state,
-                "Gemini",
-                req_id,
-                &identity,
-                &model,
-                priority,
-                effective_mode,
-                stream,
-                ingress_start,
-                &rule,
-                &reason,
-            );
+            record_blocked_ingress(&state, "Gemini", req_id, &ingress_summary, &rule, &reason);
             return policy_blocked_error(&rule, &reason, &decision);
         }
     }
+
+    let ScanAccum {
+        redactions: redaction_summaries,
+        detected_kinds,
+        tier0_us,
+        vault_us,
+    } = scan_accum;
 
     let anonymized_preview = if capture_trace {
         extract_gemini_preview(&payload)
@@ -358,12 +298,7 @@ pub async fn handle_gemini_generate(
                     &state,
                     "Gemini",
                     req_id,
-                    &identity,
-                    &model,
-                    priority,
-                    effective_mode,
-                    stream,
-                    ingress_start,
+                    &ingress_summary,
                     "hybrid:local_only_provider_mismatch",
                     &reason,
                 );
@@ -779,18 +714,12 @@ pub async fn handle_gemini_generate(
     resp
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn inspect_and_anonymize_gemini_payload(
     state: &GatewayState,
-    session_id: &str,
+    scope: TextScanScope<'_>,
     payload: &mut Value,
-    do_anonymize: bool,
-    team_policy: Option<&TeamPolicyConfig>,
-    redaction_summaries: &mut Vec<RedactionSummary>,
-    detected_kinds: &mut Vec<EntityKind>,
-    tier0_us: &mut u64,
-    vault_us: &mut u64,
-) -> Result<bool, (String, String, String)> {
+    accum: &mut ScanAccum,
+) -> Result<bool, ScanError> {
     let mut modified = false;
 
     // 1. `systemInstruction` / `system_instruction`
@@ -807,17 +736,14 @@ async fn inspect_and_anonymize_gemini_payload(
                     .map(ToString::to_string)
                     && let Some(new_str) = scan_and_optionally_anonymize(
                         state,
-                        session_id,
-                        "system",
-                        None,
-                        None,
-                        team_policy,
+                        scope,
+                        TextFieldMeta {
+                            role: "system",
+                            source_name: None,
+                            user_goal: None,
+                        },
                         &txt,
-                        do_anonymize,
-                        redaction_summaries,
-                        detected_kinds,
-                        tier0_us,
-                        vault_us,
+                        accum,
                     )
                     .await?
                 {
@@ -849,17 +775,14 @@ async fn inspect_and_anonymize_gemini_payload(
                         }
                         if let Some(new_str) = scan_and_optionally_anonymize(
                             state,
-                            session_id,
-                            &role,
-                            None,
-                            None,
-                            team_policy,
+                            scope,
+                            TextFieldMeta {
+                                role: &role,
+                                source_name: None,
+                                user_goal: None,
+                            },
                             &txt,
-                            do_anonymize,
-                            redaction_summaries,
-                            detected_kinds,
-                            tier0_us,
-                            vault_us,
+                            accum,
                         )
                         .await?
                         {
@@ -878,17 +801,14 @@ async fn inspect_and_anonymize_gemini_payload(
                             if let Some(resp_val) = fr.get_mut("response")
                                 && walk_and_anonymize_json_value(
                                     state,
-                                    session_id,
-                                    "tool",
-                                    fn_name.as_deref(),
-                                    last_user_goal.as_deref(),
-                                    team_policy,
+                                    scope,
+                                    TextFieldMeta {
+                                        role: "tool",
+                                        source_name: fn_name.as_deref(),
+                                        user_goal: last_user_goal.as_deref(),
+                                    },
                                     resp_val,
-                                    do_anonymize,
-                                    redaction_summaries,
-                                    detected_kinds,
-                                    tier0_us,
-                                    vault_us,
+                                    accum,
                                     0,
                                 )
                                 .await?
@@ -906,23 +826,15 @@ async fn inspect_and_anonymize_gemini_payload(
 }
 
 type WalkJsonFuture<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<bool, (String, String, String)>> + Send + 'a>,
+    Box<dyn std::future::Future<Output = Result<bool, ScanError>> + Send + 'a>,
 >;
 
-#[allow(clippy::too_many_arguments)]
 fn walk_and_anonymize_json_value<'a>(
     state: &'a GatewayState,
-    session_id: &'a str,
-    role: &'a str,
-    source_name: Option<&'a str>,
-    user_goal: Option<&'a str>,
-    team_policy: Option<&'a TeamPolicyConfig>,
+    scope: TextScanScope<'a>,
+    meta: TextFieldMeta<'a>,
     val: &'a mut Value,
-    do_anonymize: bool,
-    redaction_summaries: &'a mut Vec<RedactionSummary>,
-    detected_kinds: &'a mut Vec<EntityKind>,
-    tier0_us: &'a mut u64,
-    vault_us: &'a mut u64,
+    accum: &'a mut ScanAccum,
     depth: usize,
 ) -> WalkJsonFuture<'a> {
     Box::pin(async move {
@@ -932,21 +844,8 @@ fn walk_and_anonymize_json_value<'a>(
         match val {
             Value::String(s) => {
                 let copy = s.clone();
-                if let Some(new_str) = scan_and_optionally_anonymize(
-                    state,
-                    session_id,
-                    role,
-                    source_name,
-                    user_goal,
-                    team_policy,
-                    &copy,
-                    do_anonymize,
-                    redaction_summaries,
-                    detected_kinds,
-                    tier0_us,
-                    vault_us,
-                )
-                .await?
+                if let Some(new_str) =
+                    scan_and_optionally_anonymize(state, scope, meta, &copy, accum).await?
                 {
                     *s = new_str;
                     return Ok(true);
@@ -956,22 +855,8 @@ fn walk_and_anonymize_json_value<'a>(
             Value::Array(arr) => {
                 let mut changed = false;
                 for item in arr.iter_mut() {
-                    if walk_and_anonymize_json_value(
-                        state,
-                        session_id,
-                        role,
-                        source_name,
-                        user_goal,
-                        team_policy,
-                        item,
-                        do_anonymize,
-                        redaction_summaries,
-                        detected_kinds,
-                        tier0_us,
-                        vault_us,
-                        depth + 1,
-                    )
-                    .await?
+                    if walk_and_anonymize_json_value(state, scope, meta, item, accum, depth + 1)
+                        .await?
                     {
                         changed = true;
                     }
@@ -981,22 +866,8 @@ fn walk_and_anonymize_json_value<'a>(
             Value::Object(map) => {
                 let mut changed = false;
                 for (_, v) in map.iter_mut() {
-                    if walk_and_anonymize_json_value(
-                        state,
-                        session_id,
-                        role,
-                        source_name,
-                        user_goal,
-                        team_policy,
-                        v,
-                        do_anonymize,
-                        redaction_summaries,
-                        detected_kinds,
-                        tier0_us,
-                        vault_us,
-                        depth + 1,
-                    )
-                    .await?
+                    if walk_and_anonymize_json_value(state, scope, meta, v, accum, depth + 1)
+                        .await?
                     {
                         changed = true;
                     }

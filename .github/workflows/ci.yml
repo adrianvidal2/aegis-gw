@@ -35,16 +35,8 @@ jobs:
       - name: Run strict Clippy (-D warnings, --locked)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Verify embedded Web Console JS syntax (air-gapped /_ui)
-        run: |
-          python3 -c '
-          import re
-          html = open("crates/aegis-proxy/src/admin_ui.html", encoding="utf-8").read()
-          scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
-          assert len(scripts) == 1, f"expected 1 inline script block, found {len(scripts)}"
-          open("/tmp/admin_ui_check.js", "w", encoding="utf-8").write(scripts[0])
-          '
-          node --check /tmp/admin_ui_check.js
+      - name: Verify embedded Web Console JS syntax (air-gapped /_ui/app.js)
+        run: node --check crates/aegis-proxy/src/ui/app.js
 
       - name: Validate dev, quickstart, and production config templates
         run: |

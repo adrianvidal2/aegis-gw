@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use crate::GatewayState;
 use crate::pipeline::{
-    json_error, policy_blocked_error, resolve_identity_fast, resolve_session_id,
+    AuthContext, authenticate_and_rate_limit, json_error, policy_blocked_error, resolve_session_id,
 };
 
 /// Returns the set of original sensitive strings already stored in the session vault
@@ -422,20 +422,22 @@ pub async fn handle_openai_files(
 ) -> Response {
     let ingress_start = Instant::now();
 
-    let (identity, _, key_priority, _, key_rpm_limit) =
-        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)).await {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-
-    if let Some(rpm) = key_rpm_limit
-        && let Err(retry_after) = state.rpm_limiter.check_and_record(&identity.user, rpm)
+    let AuthContext {
+        identity,
+        key_priority,
+        ..
+    } = match authenticate_and_rate_limit(
+        &state,
+        peer_addr,
+        &headers,
+        mtls.map(|Extension(m)| m),
+        Some("/v1/files"),
+    )
+    .await
     {
-        return json_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            format!("rate limit exceeded ({rpm} rpm); retry after {retry_after}s"),
-        );
-    }
+        Ok(auth) => auth,
+        Err(resp) => return resp,
+    };
 
     let content_type = headers
         .get(header::CONTENT_TYPE)

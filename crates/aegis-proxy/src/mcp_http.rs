@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::GatewayState;
 use crate::pipeline::{
-    attach_aegis_headers, extract_engagement_id, json_error, resolve_identity_fast,
-    scope_session_with_engagement,
+    AuthContext, attach_aegis_headers, authenticate_and_rate_limit, extract_engagement_id,
+    json_error, scope_session_with_engagement,
 };
 
 /// Hardened Streamable HTTP / JSON-RPC 2.0 MCP Firewall endpoint (`POST /mcp/{server_id}`).
@@ -40,24 +40,23 @@ pub async fn handle_mcp_http(
         );
     }
 
-    let (identity, needs_async_peer_lookup, key_priority, _max_tokens_cap, key_rpm_limit) =
-        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)).await {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-
-    if let Some(rpm) = key_rpm_limit
-        && let Err(retry_after) = state.rpm_limiter.check_and_record(&identity.user, rpm)
+    let AuthContext {
+        identity,
+        needs_async_peer_lookup,
+        key_priority,
+        ..
+    } = match authenticate_and_rate_limit(
+        &state,
+        peer_addr,
+        &headers,
+        mtls.map(|Extension(m)| m),
+        Some("/mcp"),
+    )
+    .await
     {
-        let mut resp = json_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            format!("rate limit exceeded ({rpm} rpm); retry after {retry_after}s"),
-        );
-        if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, v);
-        }
-        return resp;
-    }
+        Ok(auth) => auth,
+        Err(resp) => return resp,
+    };
 
     let Some(srv_cfg) = state.config.mcp.servers.get(&server_id).cloned() else {
         return json_error(

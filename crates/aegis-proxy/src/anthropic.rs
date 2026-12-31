@@ -2,12 +2,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aegis_core::{
-    EntityKind, GatewayMode, MtlsPeerIdentity, Priority, SemanticReport, TeamPolicyConfig,
-};
-use aegis_telemetry::{
-    EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord, resolve_local_tcp_peer,
-};
+use aegis_core::{GatewayMode, MtlsPeerIdentity};
+use aegis_telemetry::{EventLevel, RequestPhase, TraceDiffRecord, resolve_local_tcp_peer};
 use aegis_vault::StreamRehydrator;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Extension, State};
@@ -21,9 +17,9 @@ use zeroize::Zeroizing;
 
 use crate::GatewayState;
 use crate::pipeline::{
-    attach_aegis_headers, enforce_team_ingress_policy, extract_engagement_id, json_error,
-    parse_mode_header, policy_blocked_error, reject_ingress_policy, resolve_identity_fast,
-    resolve_session_id, scope_session_with_engagement, truncate_preview,
+    IngressSummary, LlmIngressCtx, LlmIngressOptions, ScanAccum, ScanError, TextFieldMeta,
+    TextScanScope, attach_aegis_headers, json_error, policy_blocked_error, prepare_llm_ingress,
+    reject_ingress_policy, scan_and_optionally_anonymize, truncate_preview,
 };
 use crate::scheduler::SchedulerError;
 
@@ -37,82 +33,37 @@ pub async fn handle_anthropic_messages(
     headers: HeaderMap,
     body_bytes: Bytes,
 ) -> Response {
-    let ingress_start = Instant::now();
-
-    let (identity, needs_async_peer_lookup, key_priority, key_max_tokens_cap, key_rpm_limit) =
-        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)).await {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-
-    if let Some(rpm) = key_rpm_limit
-        && let Err(retry_after) = state.rpm_limiter.check_and_record(&identity.user, rpm)
+    let LlmIngressCtx {
+        ingress_start,
+        identity,
+        needs_async_peer_lookup,
+        key_max_tokens_cap,
+        mut payload,
+        model,
+        stream,
+        priority,
+        effective_mode,
+        team_policy,
+        engagement_id,
+        session_id,
+    } = match prepare_llm_ingress(
+        &state,
+        peer_addr,
+        mtls.map(|Extension(m)| m),
+        &headers,
+        &body_bytes,
+        LlmIngressOptions {
+            model_override: None,
+            default_model: "claude-default",
+            stream_override: None,
+            route_label: Some("/v1/messages"),
+        },
+    )
+    .await
     {
-        state.telemetry.push_event(
-            EventLevel::Policy,
-            None,
-            format!(
-                "RPM limit ({rpm}/min) exceeded for user '{}' on /v1/messages — retry after {retry_after}s",
-                identity.user
-            ),
-        );
-        let mut resp = json_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            format!("rate limit exceeded ({rpm} rpm); retry after {retry_after}s"),
-        );
-        if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, v);
-        }
-        return resp;
-    }
-
-    let mut payload: Value = match serde_json::from_slice(&body_bytes) {
-        Ok(v) => v,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                format!("invalid JSON body: {err}"),
-            );
-        }
-    };
-
-    let model = payload
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or("claude-default")
-        .to_string();
-
-    let stream = payload
-        .get("stream")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    let priority = headers
-        .get("x-gw-priority")
-        .and_then(|v| v.to_str().ok())
-        .and_then(Priority::from_header_str)
-        .unwrap_or(key_priority);
-
-    let requested_mode = headers
-        .get("x-gw-mode")
-        .and_then(|v| v.to_str().ok())
-        .and_then(parse_mode_header)
-        .unwrap_or_else(|| state.config.routing.default_mode.clone());
-
-    let (effective_mode, team_policy) =
-        match enforce_team_ingress_policy(&state, &identity, &model, requested_mode) {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-
-    let engagement_id = match extract_engagement_id(&headers) {
-        Ok(v) => v,
+        Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    let session_id = scope_session_with_engagement(
-        resolve_session_id(&headers, &identity, &payload),
-        engagement_id.as_deref(),
-    );
 
     let mut modified_payload = false;
     if let Some(cap) = key_max_tokens_cap
@@ -125,16 +76,8 @@ pub async fn handle_anthropic_messages(
         }
     }
 
-    let mut tier0_us: u64 = 0;
-    let mut vault_us: u64 = 0;
-    let mut redaction_summaries: Vec<RedactionSummary> = Vec::new();
-    let mut detected_kinds: Vec<EntityKind> = Vec::new();
     let capture_trace = state.config.telemetry.inspect_local;
-    let mut orig_parts = Vec::new();
-    let mut anon_parts = Vec::new();
     let do_anonymize = matches!(effective_mode, GatewayMode::Anonymize | GatewayMode::Hybrid);
-
-    let mut policy_block: Option<(String, String, String)> = None;
 
     // Inspect inline Anthropic `{"type": "document", "source": {"type": "base64", ...}}` attachments via aegis-dlp
     if let Err((rule, reason)) = crate::dlp_guard::inspect_inline_attachments(
@@ -155,275 +98,87 @@ pub async fn handle_anthropic_messages(
         return policy_blocked_error(rule, &reason, "deny");
     }
 
-    // Helper closure via function call to process a single text field
-    if let Some(sys) = payload.get_mut("system") {
-        match sys {
-            Value::String(s) => {
-                if let Err(err) = process_text_field(
-                    &state,
-                    &session_id,
-                    "system",
-                    None,
-                    None,
-                    team_policy.as_ref(),
-                    s,
-                    do_anonymize,
-                    capture_trace,
-                    &mut tier0_us,
-                    &mut vault_us,
-                    &mut redaction_summaries,
-                    &mut detected_kinds,
-                    &mut orig_parts,
-                    &mut anon_parts,
-                    &mut policy_block,
-                    &mut modified_payload,
-                )
-                .await
-                {
-                    return json_error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        format!("anonymizer fail-closed error: {err}"),
-                    );
-                }
+    let mut scan_accum = ScanAccum::default();
+    let mut orig_parts = Vec::new();
+    let mut anon_parts = Vec::new();
+    let scan_scope = TextScanScope {
+        session_id: &session_id,
+        team_policy: team_policy.as_ref(),
+        do_anonymize,
+    };
+
+    match inspect_and_anonymize_anthropic_payload(
+        &state,
+        scan_scope,
+        &mut payload,
+        &mut scan_accum,
+        capture_trace.then_some((&mut orig_parts, &mut anon_parts)),
+    )
+    .await
+    {
+        Ok(changed) => {
+            if changed {
+                modified_payload = true;
             }
-            Value::Array(blocks) => {
-                for blk in blocks.iter_mut() {
-                    if blk.get("type").and_then(Value::as_str) == Some("text")
-                        && let Some(Value::String(s)) = blk.get_mut("text")
-                        && let Err(err) = process_text_field(
-                            &state,
-                            &session_id,
-                            "system",
-                            None,
-                            None,
-                            team_policy.as_ref(),
-                            s,
-                            do_anonymize,
-                            capture_trace,
-                            &mut tier0_us,
-                            &mut vault_us,
-                            &mut redaction_summaries,
-                            &mut detected_kinds,
-                            &mut orig_parts,
-                            &mut anon_parts,
-                            &mut policy_block,
-                            &mut modified_payload,
-                        )
-                        .await
-                    {
-                        return json_error(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            format!("anonymizer fail-closed error: {err}"),
-                        );
-                    }
-                }
-            }
-            _ => {}
+        }
+        Err(ScanError::FailClosed(err)) => {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("anonymizer fail-closed error: {err}"),
+            );
+        }
+        Err(ScanError::PolicyBlocked {
+            rule,
+            reason,
+            decision,
+        }) => {
+            let blocked_trace = if capture_trace {
+                Some(TraceDiffRecord {
+                    request_id: 0,
+                    mode: effective_mode.clone(),
+                    session_id: session_id.clone(),
+                    tier0_us: scan_accum.tier0_us,
+                    vault_us: scan_accum.vault_us,
+                    original_prompt: truncate_preview(orig_parts.join("\n"), 16 * 1024),
+                    anonymized_prompt: truncate_preview(anon_parts.join("\n"), 16 * 1024),
+                    raw_llm_output: format!("[BLOCKED BEFORE UPSTREAM] [{rule}] {reason}"),
+                    rehydrated_output: format!("[BLOCKED BEFORE UPSTREAM] [{rule}] {reason}"),
+                    redactions: scan_accum.redactions.clone(),
+                })
+            } else {
+                None
+            };
+            let summary = IngressSummary {
+                identity: &identity,
+                model: &model,
+                mode: effective_mode,
+                priority,
+                stream,
+                ingress_start,
+                engagement_id: engagement_id.as_deref(),
+            };
+            return reject_ingress_policy(
+                &state,
+                &summary,
+                &scan_accum,
+                (decision, rule, reason),
+                blocked_trace,
+            );
         }
     }
 
-    let mut last_user_goal: Option<String> = None;
-    if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
-        for msg in messages.iter_mut() {
-            let role = msg
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or("user")
-                .to_string();
+    let ScanAccum {
+        redactions: redaction_summaries,
+        detected_kinds,
+        tier0_us,
+        vault_us,
+    } = scan_accum;
 
-            if let Some(content_val) = msg.get_mut("content") {
-                match content_val {
-                    Value::String(s) => {
-                        if role.eq_ignore_ascii_case("user") && !s.trim().is_empty() {
-                            last_user_goal = Some(s.clone());
-                        }
-                        if let Err(err) = process_text_field(
-                            &state,
-                            &session_id,
-                            &role,
-                            None,
-                            None,
-                            team_policy.as_ref(),
-                            s,
-                            do_anonymize,
-                            capture_trace,
-                            &mut tier0_us,
-                            &mut vault_us,
-                            &mut redaction_summaries,
-                            &mut detected_kinds,
-                            &mut orig_parts,
-                            &mut anon_parts,
-                            &mut policy_block,
-                            &mut modified_payload,
-                        )
-                        .await
-                        {
-                            return json_error(
-                                StatusCode::SERVICE_UNAVAILABLE,
-                                format!("anonymizer fail-closed error: {err}"),
-                            );
-                        }
-                    }
-                    Value::Array(blocks) => {
-                        for blk in blocks.iter_mut() {
-                            let btype = blk
-                                .get("type")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            match btype.as_str() {
-                                "text" => {
-                                    if let Some(Value::String(s)) = blk.get_mut("text") {
-                                        if role.eq_ignore_ascii_case("user") && !s.trim().is_empty() {
-                                            last_user_goal = Some(s.clone());
-                                        }
-                                        if let Err(err) = process_text_field(
-                                            &state,
-                                            &session_id,
-                                            &role,
-                                            None,
-                                            None,
-                                            team_policy.as_ref(),
-                                            s,
-                                            do_anonymize,
-                                            capture_trace,
-                                            &mut tier0_us,
-                                            &mut vault_us,
-                                            &mut redaction_summaries,
-                                            &mut detected_kinds,
-                                            &mut orig_parts,
-                                            &mut anon_parts,
-                                            &mut policy_block,
-                                            &mut modified_payload,
-                                        )
-                                        .await
-                                        {
-                                            return json_error(
-                                                StatusCode::SERVICE_UNAVAILABLE,
-                                                format!("anonymizer fail-closed error: {err}"),
-                                            );
-                                        }
-                                    }
-                                }
-                                "tool_result" => {
-                                    let tool_use_id = blk
-                                        .get("tool_use_id")
-                                        .and_then(Value::as_str)
-                                        .map(ToString::to_string);
-                                    if let Some(tr_content) = blk.get_mut("content") {
-                                        match tr_content {
-                                            Value::String(s) => {
-                                                if let Err(err) = process_text_field(
-                                                    &state,
-                                                    &session_id,
-                                                    "tool_result",
-                                                    tool_use_id.as_deref(),
-                                                    last_user_goal.as_deref(),
-                                                    team_policy.as_ref(),
-                                                    s,
-                                                    do_anonymize,
-                                                    capture_trace,
-                                                    &mut tier0_us,
-                                                    &mut vault_us,
-                                                    &mut redaction_summaries,
-                                                    &mut detected_kinds,
-                                                    &mut orig_parts,
-                                                    &mut anon_parts,
-                                                    &mut policy_block,
-                                                    &mut modified_payload,
-                                                )
-                                                .await
-                                                {
-                                                    return json_error(
-                                                        StatusCode::SERVICE_UNAVAILABLE,
-                                                        format!(
-                                                            "anonymizer fail-closed error: {err}"
-                                                        ),
-                                                    );
-                                                }
-                                            }
-                                            Value::Array(sub_blocks) => {
-                                                for sb in sub_blocks.iter_mut() {
-                                                    if sb.get("type").and_then(Value::as_str)
-                                                        == Some("text")
-                                                        && let Some(Value::String(s)) =
-                                                            sb.get_mut("text")
-                                                        && let Err(err) = process_text_field(
-                                                            &state,
-                                                            &session_id,
-                                                            "tool_result",
-                                                            tool_use_id.as_deref(),
-                                                            last_user_goal.as_deref(),
-                                                            team_policy.as_ref(),
-                                                            s,
-                                                            do_anonymize,
-                                                            capture_trace,
-                                                            &mut tier0_us,
-                                                            &mut vault_us,
-                                                            &mut redaction_summaries,
-                                                            &mut detected_kinds,
-                                                            &mut orig_parts,
-                                                            &mut anon_parts,
-                                                            &mut policy_block,
-                                                            &mut modified_payload,
-                                                        )
-                                                        .await
-                                                    {
-                                                        return json_error(
-                                                            StatusCode::SERVICE_UNAVAILABLE,
-                                                            format!(
-                                                                "anonymizer fail-closed error: {err}"
-                                                            ),
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    if let Some(block) = policy_block {
-        let blocked_trace = if capture_trace {
-            Some(TraceDiffRecord {
-                request_id: 0,
-                mode: effective_mode.clone(),
-                session_id: session_id.clone(),
-                tier0_us,
-                vault_us,
-                original_prompt: truncate_preview(orig_parts.join("\n"), 16 * 1024),
-                anonymized_prompt: truncate_preview(anon_parts.join("\n"), 16 * 1024),
-                raw_llm_output: format!("[BLOCKED BEFORE UPSTREAM] [{}] {}", block.1, block.2),
-                rehydrated_output: format!("[BLOCKED BEFORE UPSTREAM] [{}] {}", block.1, block.2),
-                redactions: redaction_summaries.clone(),
-            })
-        } else {
-            None
-        };
-        return reject_ingress_policy(
-            &state,
-            &identity,
-            &model,
-            effective_mode,
-            priority,
-            stream,
-            ingress_start,
-            tier0_us,
-            vault_us,
-            redaction_summaries.len() as u32,
-            engagement_id.clone(),
-            block,
-            blocked_trace,
-        );
+    if !redaction_summaries.is_empty()
+        && let Some(ref ha) = state.ha_sync
+    {
+        ha.push_vault(&state.vault, &session_id, state.config.anonymizer.vault_ttl_secs)
+            .await;
     }
 
     // Resolve upstream + Hybrid sovereign diversion
@@ -875,108 +630,171 @@ pub async fn handle_anthropic_messages(
     resp
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn process_text_field(
+async fn scan_anthropic_text_mut(
     state: &GatewayState,
-    session_id: &str,
-    role: &str,
-    source_name: Option<&str>,
-    user_goal: Option<&str>,
-    team_policy: Option<&TeamPolicyConfig>,
+    scope: TextScanScope<'_>,
+    meta: TextFieldMeta<'_>,
     s: &mut String,
-    do_anonymize: bool,
-    capture_trace: bool,
-    tier0_us: &mut u64,
-    vault_us: &mut u64,
-    redactions: &mut Vec<RedactionSummary>,
-    detected_kinds: &mut Vec<EntityKind>,
-    orig_parts: &mut Vec<String>,
-    anon_parts: &mut Vec<String>,
-    policy_block: &mut Option<(String, String, String)>,
-    modified_payload: &mut bool,
-) -> anyhow::Result<()> {
-    if capture_trace {
-        orig_parts.push(format!("[{role}] {s}"));
+    accum: &mut ScanAccum,
+    trace: &mut Option<(&mut Vec<String>, &mut Vec<String>)>,
+) -> Result<bool, ScanError> {
+    if let Some((orig_parts, _)) = trace.as_mut() {
+        orig_parts.push(format!("[{}] {s}", meta.role));
     }
-    let is_tool_role =
-        role.eq_ignore_ascii_case("tool") || role.eq_ignore_ascii_case("tool_result");
-    let (analysis, cache_hit, t0_u, t1_u) = if is_tool_role {
-        state
-            .span_cache
-            .analyze_pairwise_cached(
-                &state.current_tier0(),
-                state.semantic.as_ref(),
-                user_goal,
-                s,
-                state.config.semantic.fail_closed_on_error,
-            )
-            .await?
-    } else {
-        state
-            .span_cache
-            .analyze_cached(
-                &state.current_tier0(),
-                state.semantic.as_ref(),
-                s,
-                state.config.semantic.fail_closed_on_error,
-            )
-            .await?
-    };
-    *tier0_us += t0_u + t1_u;
-    state.telemetry.record_cache_lookup(cache_hit);
-
-    let msg_kinds: Vec<EntityKind> = analysis.spans.iter().map(|sp| sp.kind).collect();
-    let sem_rep = SemanticReport {
-        spans: Vec::new(),
-        injection_score: analysis.injection_score,
-        tool_poisoning_score: analysis.tool_poisoning_score,
-        inference_us: t1_u,
-    };
-    let verdict = state.policy.evaluate_ingress_with_team(
-        session_id,
-        role,
-        source_name,
-        s,
-        &msg_kinds,
-        if state.semantic.is_active()
-            || analysis.injection_score > 0.0
-            || analysis.tool_poisoning_score > 0.0
-        {
-            Some(&sem_rep)
-        } else {
-            None
-        },
-        team_policy,
-    );
-    if verdict.decision.is_blocking() && policy_block.is_none() {
-        *policy_block = Some((
-            verdict.decision.label().to_string(),
-            verdict.decision.rule().unwrap_or("policy").to_string(),
-            verdict.decision.reason().unwrap_or("blocked").to_string(),
-        ));
-    }
-
-    if do_anonymize && !analysis.spans.is_empty() {
-        let tv = Instant::now();
-        let (anon, recs) = state.vault.anonymize_text(session_id, s, &analysis.spans)?;
-        *vault_us += tv.elapsed().as_micros() as u64;
-        for r in recs {
-            detected_kinds.push(r.kind);
-            redactions.push(RedactionSummary {
-                kind: format!("{:?}", r.kind),
-                placeholder: r.placeholder,
-                source: r.source,
-                original_len: r.original_len,
-            });
-        }
+    let replaced = scan_and_optionally_anonymize(state, scope, meta, s, accum).await?;
+    let changed = if let Some(anon) = replaced {
         *s = anon;
-        *modified_payload = true;
+        true
+    } else {
+        false
+    };
+    if let Some((_, anon_parts)) = trace.as_mut() {
+        anon_parts.push(format!("[{}] {s}", meta.role));
+    }
+    Ok(changed)
+}
+
+async fn inspect_and_anonymize_anthropic_payload(
+    state: &GatewayState,
+    scope: TextScanScope<'_>,
+    payload: &mut Value,
+    accum: &mut ScanAccum,
+    mut trace: Option<(&mut Vec<String>, &mut Vec<String>)>,
+) -> Result<bool, ScanError> {
+    let mut modified = false;
+
+    if let Some(sys) = payload.get_mut("system") {
+        let meta = TextFieldMeta {
+            role: "system",
+            source_name: None,
+            user_goal: None,
+        };
+        match sys {
+            Value::String(s) => {
+                if scan_anthropic_text_mut(state, scope, meta, s, accum, &mut trace).await? {
+                    modified = true;
+                }
+            }
+            Value::Array(blocks) => {
+                for blk in blocks.iter_mut() {
+                    if blk.get("type").and_then(Value::as_str) == Some("text")
+                        && let Some(Value::String(s)) = blk.get_mut("text")
+                        && scan_anthropic_text_mut(state, scope, meta, s, accum, &mut trace).await?
+                    {
+                        modified = true;
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
-    if capture_trace {
-        anon_parts.push(format!("[{role}] {s}"));
+    let mut last_user_goal: Option<String> = None;
+    if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
+        for msg in messages.iter_mut() {
+            let role = msg
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user")
+                .to_string();
+
+            if let Some(content_val) = msg.get_mut("content") {
+                match content_val {
+                    Value::String(s) => {
+                        if role.eq_ignore_ascii_case("user") && !s.trim().is_empty() {
+                            last_user_goal = Some(s.clone());
+                        }
+                        let meta = TextFieldMeta {
+                            role: &role,
+                            source_name: None,
+                            user_goal: None,
+                        };
+                        if scan_anthropic_text_mut(state, scope, meta, s, accum, &mut trace)
+                            .await?
+                        {
+                            modified = true;
+                        }
+                    }
+                    Value::Array(blocks) => {
+                        for blk in blocks.iter_mut() {
+                            let btype = blk
+                                .get("type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            match btype.as_str() {
+                                "text" => {
+                                    if let Some(Value::String(s)) = blk.get_mut("text") {
+                                        if role.eq_ignore_ascii_case("user") && !s.trim().is_empty()
+                                        {
+                                            last_user_goal = Some(s.clone());
+                                        }
+                                        let meta = TextFieldMeta {
+                                            role: &role,
+                                            source_name: None,
+                                            user_goal: None,
+                                        };
+                                        if scan_anthropic_text_mut(
+                                            state, scope, meta, s, accum, &mut trace,
+                                        )
+                                        .await?
+                                        {
+                                            modified = true;
+                                        }
+                                    }
+                                }
+                                "tool_result" => {
+                                    let tool_use_id = blk
+                                        .get("tool_use_id")
+                                        .and_then(Value::as_str)
+                                        .map(ToString::to_string);
+                                    let meta = TextFieldMeta {
+                                        role: "tool_result",
+                                        source_name: tool_use_id.as_deref(),
+                                        user_goal: last_user_goal.as_deref(),
+                                    };
+                                    if let Some(tr_content) = blk.get_mut("content") {
+                                        match tr_content {
+                                            Value::String(s) => {
+                                                if scan_anthropic_text_mut(
+                                                    state, scope, meta, s, accum, &mut trace,
+                                                )
+                                                .await?
+                                                {
+                                                    modified = true;
+                                                }
+                                            }
+                                            Value::Array(sub_blocks) => {
+                                                for sb in sub_blocks.iter_mut() {
+                                                    if sb.get("type").and_then(Value::as_str)
+                                                        == Some("text")
+                                                        && let Some(Value::String(s)) =
+                                                            sb.get_mut("text")
+                                                        && scan_anthropic_text_mut(
+                                                            state, scope, meta, s, accum,
+                                                            &mut trace,
+                                                        )
+                                                        .await?
+                                                    {
+                                                        modified = true;
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
-    Ok(())
+
+    Ok(modified)
 }
 
 struct AnthropicGuardResult {

@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AEGIS-GW — Tu espacio de IA protegida</title>
+  <link rel="stylesheet" href="/_ui/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- FRIENDLY SIDEBAR -->
+    <aside class="sidebar">
+      <div class="brand-row">
+        <div class="brand">
+          <span class="logo-mark">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+          </span>
+          <div>
+            <div class="brand-title">Aegis-GW</div>
+            <span class="brand-sub" id="ver">v1.0.0-rc.1</span>
+          </div>
+        </div>
+        <button class="soft sm" id="themeBtn" onclick="toggleTheme()" title="Cambiar entre modo claro y modo noche">☾</button>
+      </div>
+
+      <div>
+        <div class="nav-group-label">Tu espacio</div>
+        <nav class="nav-list">
+          <button class="tab-btn active" data-tab="overview" onclick="switchTab('overview')">
+            <span class="tab-ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg></span>
+            <span class="tab-meta">
+              <span class="tab-title">Inicio y Actividad</span>
+              <span class="tab-hint">Qué está pasando ahora</span>
+            </span>
+          </button>
+
+          <button class="tab-btn" data-tab="playground" onclick="switchTab('playground')">
+            <span class="tab-ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"/></svg></span>
+            <span class="tab-meta">
+              <span class="tab-title">Probar protección</span>
+              <span class="tab-hint">Playground Tier-0 + Tier-1</span>
+            </span>
+          </button>
+
+          <button class="tab-btn" data-tab="hitl" onclick="switchTab('hitl')">
+            <span class="tab-ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span>
+            <span class="tab-meta">
+              <span class="tab-title">Aprobaciones</span>
+              <span class="tab-hint">Cola HITL y aprendizaje</span>
+            </span>
+            <span class="tab-count" id="hitlTabBadge">0</span>
+          </button>
+
+          <button class="tab-btn" data-tab="mcp" onclick="switchTab('mcp')">
+            <span class="tab-ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></span>
+            <span class="tab-meta">
+              <span class="tab-title">Herramientas</span>
+              <span class="tab-hint">Firewall MCP &amp; Taint IFC</span>
+            </span>
+            <span class="tab-count" id="mcpTabBadge">0</span>
+          </button>
+
+          <button class="tab-btn" data-tab="audit" onclick="switchTab('audit')">
+            <span class="tab-ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/></svg></span>
+            <span class="tab-meta">
+              <span class="tab-title">Informes y Uso</span>
+              <span class="tab-hint">Auditoría BLAKE3 y FinOps</span>
+            </span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-bottom">
+        <div class="status-pill-card">
+          <div class="status-line" style="margin-bottom:5px;">
+            <span style="display:inline-flex; align-items:center; gap:8px; font-weight:750;">
+              <span class="dot" id="connDot"></span>
+              <span id="conn" class="warn">Conectando...</span>
+            </span>
+            <span class="badge b-info" id="secProfile" style="margin:0">-</span>
+          </div>
+          <div class="status-line"><span class="muted">Privacidad</span><b id="mode">-</b></div>
+          <div class="status-line"><span class="muted">Memoria RAM</span><b class="ok" id="rss">-</b></div>
+          <div class="status-line"><span class="muted">Memoria GPU</span><b class="ok" id="vram">0.0 MiB</b></div>
+          <div class="status-line"><span class="muted">Escudo local</span><span id="secTier1" class="ok" style="font-weight:700; max-width:130px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">-</span></div>
+        </div>
+
+        <div class="sidebar-actions">
+          <button class="soft sm" id="reloadBtn" onclick="triggerHotReload()" title="Actualiza la configuración sin cortar el servicio">↻ Recargar</button>
+          <button class="soft sm" onclick="openGuideModal()" title="Guía sencilla en 4 pasos">? Ayuda</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">Buenas tardes</h1>
+          <p id="pageSubtitle">Aquí tienes un resumen claro y tranquilo de cómo Aegis está cuidando tus conversaciones con IA.</p>
+        </div>
+        <div class="topbar-right">
+          <span class="soft-chip" id="pairwisePill" style="display:none; color:var(--ok); border-color:var(--ok-border);">✦ Análisis contextual activo</span>
+          <span class="soft-chip clickable" id="hitlPill" onclick="switchTab('hitl')" title="Ver solicitudes que requieren tu permiso">
+            Permisos pendientes: <b id="hitlTopCount">0</b>
+          </span>
+          <span class="soft-chip" id="authPill" style="display:none;">
+            <span id="authUser" class="ok">-</span>
+            <span id="authLogout" class="muted" onclick="logoutAdmin()" style="cursor:pointer; margin-left:6px; display:none; text-decoration:underline;">Salir</span>
+          </span>
+        </div>
+      </header>
+
+      <!-- TAB 1: INICIO Y ACTIVIDAD -->
+      <section id="tab-overview" class="tab-pane active">
+        <div class="hero" id="heroBanner">
+          <div class="hero-main">
+            <div class="hero-badge" id="heroIcon">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+            </div>
+            <div>
+              <h2 id="heroTitle">Todo está protegido y funcionando con calma</h2>
+              <p id="heroSub">Tus datos personales se ocultan automáticamente antes de llegar a cualquier modelo y los intentos de engaño se frenan en local sin gastar memoria de GPU.</p>
+            </div>
+          </div>
+          <div class="hero-btns" id="heroActions">
+            <button onclick="switchTab('playground')">Probar con un ejemplo →</button>
+            <button class="soft" onclick="downloadComplianceReport()">⬇ Descargar informe</button>
+          </div>
+        </div>
+
+        <!-- 3-step gentle visual explainer -->
+        <div class="how-strip">
+          <div class="how-card">
+            <span class="how-ico">🛡️</span>
+            <div>
+              <div class="how-title">1. Oculta datos sensibles</div>
+              <div class="how-sub">DNIs, IBANs, nombres y datos médicos se sustituyen antes de enviarse al modelo.</div>
+            </div>
+          </div>
+          <div class="how-card">
+            <span class="how-ico">🧠</span>
+            <div>
+              <div class="how-title">2. Frena ataques ocultos</div>
+              <div class="how-sub">Detecta instrucciones maliciosas y herramientas manipuladas en ~13 ms en CPU.</div>
+            </div>
+          </div>
+          <div class="how-card">
+            <span class="how-ico">✨</span>
+            <div>
+              <div class="how-title">3. Devuelve la respuesta intacta</div>
+              <div class="how-sub">Restaura los datos reales solo para tu equipo y guarda prueba verificable.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4 Friendly KPI Cards -->
+        <div class="kpi-grid">
+          <div class="card soft-lift">
+            <div class="kpi-top">
+              <span class="kpi-title">Datos personales protegidos</span>
+              <span class="kpi-icon pii">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </span>
+            </div>
+            <div class="kpi-val purple" id="piiTotal">0</div>
+            <div class="kpi-desc">Elementos sensibles ocultados con cifrado local antes de salir.</div>
+          </div>
+
+          <div class="card soft-lift">
+            <div class="kpi-top">
+              <span class="kpi-title">Velocidad de escritura</span>
+              <span class="kpi-icon">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              </span>
+            </div>
+            <div class="kpi-val accent" id="toks">0.0 tok/s</div>
+            <canvas id="spark" width="320" height="46"></canvas>
+          </div>
+
+          <div class="card soft-lift">
+            <div class="kpi-top">
+              <span class="kpi-title">Tiempo de respuesta</span>
+              <span class="kpi-icon ok">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              </span>
+            </div>
+            <div class="kpi-val" id="ttft">0 ms</div>
+            <div class="kpi-desc">Tiempo añadido por Aegis: <b id="ovhd" class="ok">0 μs</b> · Caché: <b id="cacheRate">0%</b></div>
+          </div>
+
+          <div class="card soft-lift">
+            <div class="kpi-top">
+              <span class="kpi-title">Volumen de conversación</span>
+              <span class="kpi-icon warn">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              </span>
+            </div>
+            <div class="kpi-val" id="tokens">0 / 0</div>
+            <div class="kpi-desc">Tokens enviados / recibidos · Razonamiento: <b id="thinkPct" class="purple">0%</b></div>
+          </div>
+        </div>
+
+        <!-- Activity Table + Connected Models / Feed -->
+        <div class="two-col">
+          <div class="card">
+            <div class="section-head">
+              <div>
+                <h2>Conversaciones recientes</h2>
+                <p>Toca cualquier fila para ver qué escribió tu usuario y qué recibió realmente la IA.</p>
+              </div>
+              <span class="muted" style="font-size:12px;">Dirección proxy: <code id="dataBind">-</code></span>
+            </div>
+
+            <div class="toolbar">
+              <div class="chip-row">
+                <button class="chip active" data-filter="all" onclick="setReqFilter('all')">Todas</button>
+                <button class="chip" data-filter="pii" onclick="setReqFilter('pii')">Con datos protegidos</button>
+                <button class="chip" data-filter="blocked" onclick="setReqFilter('blocked')">Frenadas</button>
+                <button class="chip" data-filter="active" onclick="setReqFilter('active')">En curso</button>
+              </div>
+              <div class="chip-row">
+                <input type="text" id="reqSearch" placeholder="Buscar persona, modelo o proyecto..." oninput="rerenderCachedSnapshot()" style="width:235px; padding:7px 12px; font-size:12.5px;" />
+                <button class="soft sm" id="pauseBtn" onclick="togglePauseLive()">⏸ Pausar</button>
+              </div>
+            </div>
+
+            <div style="overflow-x:auto">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Estado</th>
+                    <th>Quién / Proyecto</th>
+                    <th>Asistente</th>
+                    <th>Privacidad</th>
+                    <th>Tokens y velocidad</th>
+                  </tr>
+                </thead>
+                <tbody id="reqBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:18px;">
+            <div class="card">
+              <div class="section-head" style="margin-bottom:12px;">
+                <div>
+                  <h2>Modelos conectados</h2>
+                  <p>Asistentes locales o en la nube disponibles ahora.</p>
+                </div>
+              </div>
+              <div id="upstreams"><div class="empty-state" style="padding:18px;">Buscando modelos conectados...</div></div>
+            </div>
+
+            <div class="card" style="flex:1;">
+              <div class="section-head" style="margin-bottom:12px;">
+                <div>
+                  <h2>Diario de seguridad</h2>
+                  <p id="evCount">Últimos eventos registrados</p>
+                </div>
+              </div>
+              <div class="events" id="events"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Side-by-Side Privacy Inspector -->
+        <div class="card" id="diffPanel" style="display:none; border-color: var(--brand-border); margin-bottom:16px;">
+          <div class="section-head">
+            <div>
+              <h2 id="diffTitle">Así protegimos esta conversación</h2>
+              <p id="diffMeta">Comparativa clara entre el mensaje original y la versión segura que salió hacia la IA.</p>
+            </div>
+            <button class="soft sm" onclick="closeDiffPanel()">Cerrar <kbd>Esc</kbd></button>
+          </div>
+          <div id="diffBadges" style="margin-bottom:10px;"></div>
+          <div class="diff-grid">
+            <div>
+              <div class="pane-head"><span class="pane-label">1. Lo que escribió tu usuario</span><button class="soft sm" onclick="copyBox('diffOrig')">Copiar</button></div>
+              <div class="text-box" id="diffOrig"></div>
+            </div>
+            <div>
+              <div class="pane-head"><span class="pane-label">2. Lo que vio la IA (datos ocultos)</span><button class="soft sm" onclick="copyBox('diffAnon')">Copiar</button></div>
+              <div class="text-box" id="diffAnon"></div>
+            </div>
+            <div>
+              <div class="pane-head"><span class="pane-label">3. Respuesta cruda de la IA</span><button class="soft sm" onclick="copyBox('diffRaw')">Copiar</button></div>
+              <div class="text-box" id="diffRaw"></div>
+            </div>
+            <div>
+              <div class="pane-head"><span class="pane-label">4. Respuesta final para tu usuario</span><button class="soft sm" onclick="copyBox('diffReh')">Copiar</button></div>
+              <div class="text-box" id="diffReh"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Technical Posture (keeps overview uncluttered for humans, rich for engineers) -->
+        <details class="tech-details">
+          <summary>
+            <span>Ver detalles técnicos del motor de seguridad (política, umbrales y estado criptográfico)</span>
+            <span class="muted" style="font-weight:500;">Desplegar ▾</span>
+          </summary>
+          <div class="posture-grid">
+            <div class="mini-box">
+              <div class="mini-lbl">Política activa</div>
+              <div class="mini-val accent" id="pPolicy">-</div>
+              <div class="mini-sub">Acción: <span id="pTrifectaAction">-</span> · Espera: <span id="pHitlTimeout">-</span>s</div>
+            </div>
+            <div class="mini-box">
+              <div class="mini-lbl">Sesiones vigiladas</div>
+              <div class="mini-val" id="pSessions">0 sesiones</div>
+              <div class="mini-sub">Con riesgo combinado: <b id="pArmed" class="ok">0</b></div>
+            </div>
+            <div class="mini-box">
+              <div class="mini-lbl">Herramientas MCP</div>
+              <div class="mini-val" id="pMcpPins">0 verificadas · 0 aisladas</div>
+              <div class="mini-sub">Protección frente a cambios ocultos</div>
+            </div>
+            <div class="mini-box">
+              <div class="mini-lbl">Modelo semántico Tier-1</div>
+              <div class="mini-val ok" id="pTier1State">-</div>
+              <div class="mini-sub" id="pTier1Thresh">XPIA ≥ 0.85 · MCP ≥ 0.80</div>
+            </div>
+            <div class="mini-box">
+              <div class="mini-lbl">Cadena de auditoría</div>
+              <div class="mini-val ok" id="pAuditChain">-</div>
+              <div class="mini-sub">Registro inmutable BLAKE3 · Hybrid: <span id="hyb">0</span></div>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- TAB 2: PLAYGROUND -->
+      <section id="tab-playground" class="tab-pane">
+        <div class="card">
+          <div class="section-head">
+            <div>
+              <h2>Prueba Aegis en directo (Playground Tier-0 + Tier-1)</h2>
+              <p>Elige un ejemplo realista o pega cualquier texto. Verás al instante qué datos ocultamos y si detectamos un intento de ataque.</p>
+            </div>
+            <button id="pgRunBtn" onclick="runPlayground()">✨ Analizar ahora</button>
+          </div>
+
+          <div class="scenario-grid">
+            <button class="scenario-btn" onclick="loadPreset('pii')">
+              <span class="scenario-title">🏥 Caso médico con DNI e IBAN</span>
+              <span class="scenario-desc">Comprueba cómo ocultamos datos personales y de salud</span>
+            </button>
+            <button class="scenario-btn" onclick="loadPreset('xpia')">
+              <span class="scenario-title">🕵️ Documento con trampa</span>
+              <span class="scenario-desc">Un texto normal que esconde una orden para robar claves</span>
+            </button>
+            <button class="scenario-btn" onclick="loadPreset('mcp')">
+              <span class="scenario-title">🔧 Herramienta manipulada</span>
+              <span class="scenario-desc">Una herramienta MCP que intenta borrar el historial</span>
+            </button>
+            <button class="scenario-btn" onclick="loadPreset('evasion')">
+              <span class="scenario-title">🎭 Ataque camuflado</span>
+              <span class="scenario-desc">Instrucciones escondidas en Base64 y letras falsas</span>
+            </button>
+            <button class="scenario-btn" onclick="loadPreset('unicode')">
+              <span class="scenario-title">👻 Texto invisible</span>
+              <span class="scenario-desc">Caracteres ocultos que un humano no ve pero la IA sí</span>
+            </button>
+            <button class="scenario-btn" onclick="loadPreset('code')">
+              <span class="scenario-title">💻 Código normal y seguro</span>
+              <span class="scenario-desc">Verifica que el trabajo diario no sufre falsas alarmas</span>
+            </button>
+          </div>
+
+          <textarea id="pgInput" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();runPlayground();}">La paciente Sofía Méndez (DNI 12345678Z, IBAN ES91 2100 0418 4502 0005 1332) acudió a la Clínica Ruber Internacional en Vigo por espondilitis anquilosante y arritmia. Contacto: sofia.mendez@empresa.es.</textarea>
+
+          <!-- Warm Human Verdict -->
+          <div id="pgVerdict" class="verdict" style="display:none;">
+            <div>
+              <div id="pgVerdictTitle" style="font-size:16px; font-weight:800;"></div>
+              <div id="pgVerdictDesc" style="font-size:13.5px; color:var(--text-soft); margin-top:3px;"></div>
+            </div>
+            <div id="pgMeta" style="font-size:12.5px; color:var(--muted);"></div>
+          </div>
+
+          <div id="pgScores" class="split-2" style="display:none; margin-top:14px;">
+            <div class="gauge-wrap">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+                <span style="font-weight:750; font-size:13.5px;">Engaño al asistente (XPIA)</span>
+                <span id="pgInjVal" class="mono" style="white-space:nowrap; flex-shrink:0;">-</span>
+              </div>
+              <div class="gauge-track">
+                <div id="pgInjFill" class="gauge-fill" style="width:0%"></div>
+                <div id="pgInjThr" class="gauge-thr" style="left:85%"></div>
+              </div>
+              <div class="muted" style="font-size:12px;" id="pgInjSub"></div>
+            </div>
+            <div class="gauge-wrap">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+                <span style="font-weight:750; font-size:13.5px;">Herramienta maliciosa (MCP)</span>
+                <span id="pgMcpVal" class="mono" style="white-space:nowrap; flex-shrink:0;">-</span>
+              </div>
+              <div class="gauge-track">
+                <div id="pgMcpFill" class="gauge-fill" style="width:0%"></div>
+                <div id="pgMcpThr" class="gauge-thr" style="left:80%"></div>
+              </div>
+              <div class="muted" style="font-size:12px;" id="pgMcpSub"></div>
+            </div>
+          </div>
+
+          <div id="pgUnicodeAlert" class="card danger" style="display:none; margin-top:12px; padding:13px 16px;"></div>
+          <div id="pgBadges" style="margin-top:12px;"></div>
+
+          <div class="diff-grid" id="pgResult" style="display:none;">
+            <div>
+              <div class="pane-head"><span class="pane-label">🔒 Lo que recibe la IA (protegido)</span><button class="soft sm" onclick="copyBox('pgAnon')">Copiar</button></div>
+              <div class="text-box" id="pgAnon"></div>
+            </div>
+            <div>
+              <div class="pane-head"><span class="pane-label">✨ Lo que vuelve para ti (restaurado)</span><button class="soft sm" onclick="copyBox('pgReh')">Copiar</button></div>
+              <div class="text-box" id="pgReh"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: APROBACIONES (COLA HITL) -->
+      <section id="tab-hitl" class="tab-pane">
+        <div class="card" style="margin-bottom:18px;">
+          <div class="section-head">
+            <div>
+              <h2>Aprobaciones humanas (Cola HITL)</h2>
+              <p>Si un agente quiere realizar una acción delicada tras leer información externa, la detenemos aquí para que tú tengas la última palabra.</p>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <span class="muted" style="font-size:13px;">Tu nombre:</span>
+              <input type="text" id="hitlOperator" value="admin" style="width:140px; padding:7px 11px;" />
+              <button class="soft sm" onclick="refreshSecurity()">↻ Actualizar</button>
+            </div>
+          </div>
+          <div id="hitlList"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <div>
+              <h2>Ajuste inteligente de sensibilidad</h2>
+              <p>Si etiquetas tus decisiones, Aegis te sugiere con seguridad si conviene ajustar los umbrales (siempre dentro de <code>[0.65, 0.90]</code> y sin guardar datos personales).</p>
+            </div>
+            <button class="soft sm" onclick="refreshLearningRecommendations()">↻ Recalcular</button>
+          </div>
+          <div id="learningBox" class="empty-state">Cargando sugerencias de calibración...</div>
+        </div>
+      </section>
+
+      <!-- TAB 4: HERRAMIENTAS (FIREWALL MCP & TAINT IFC) -->
+      <section id="tab-mcp" class="tab-pane">
+        <div id="quarantineBox" class="card danger" style="display:none; margin-bottom:18px;">
+          <div class="section-head">
+            <div>
+              <h2 class="err">⚠ Herramientas puestas en cuarentena</h2>
+              <p>Detectamos que estas herramientas cambiaron su comportamiento sin aviso previo. Están bloqueadas hasta que las revises.</p>
+            </div>
+          </div>
+          <div id="quarantineList"></div>
+        </div>
+
+        <div class="stack-col">
+          <div class="card">
+            <div class="section-head">
+              <div>
+                <h2>Herramientas verificadas</h2>
+                <p>Sellamos cada herramienta en su primer uso para evitar que alguien la modifique a escondidas.</p>
+              </div>
+              <button class="soft sm" onclick="refreshSecurity()">↻ Actualizar</button>
+            </div>
+            <div style="overflow-x:auto">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Servidor</th>
+                    <th>Herramienta</th>
+                    <th>Sello</th>
+                    <th>Registrada</th>
+                    <th>Acción</th>
+                  </tr>
+                </thead>
+                <tbody id="pinsBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="section-head">
+              <div>
+                <h2>Sesiones bajo vigilancia</h2>
+                <p>Control automático para impedir que datos privados salgan hacia destinos externos no fiables.</p>
+              </div>
+              <button class="soft sm" onclick="refreshSecurity()">↻ Actualizar</button>
+            </div>
+            <div style="overflow-x:auto">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Sesión / Proyecto</th>
+                    <th>Confidencialidad</th>
+                    <th>Contenido externo</th>
+                    <th>Riesgo máx.</th>
+                    <th>Estado</th>
+                  </tr>
+                </thead>
+                <tbody id="taintBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: INFORMES Y USO (AUDITORÍA BLAKE3 & FINOPS) -->
+      <section id="tab-audit" class="tab-pane">
+        <div class="card" style="margin-bottom:18px;">
+          <div class="section-head">
+            <div>
+              <h2>Informes de cumplimiento y verificación (Auditoría BLAKE3)</h2>
+              <p>Comprueba en un clic que el historial no ha sido alterado y descarga un certificado listo para tu DPO o para un cliente concreto.</p>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+              <input type="text" id="engagementFilterInput" placeholder="Cliente o proyecto (opcional)" style="width:225px;" />
+              <button class="soft" onclick="downloadComplianceReport()">⬇ Descargar certificado (.md)</button>
+              <button onclick="verifyAudit()">✓ Comprobar integridad</button>
+            </div>
+          </div>
+          <div id="auditResult" class="empty-state">
+            <span class="empty-emoji">🧾</span>
+            <div class="empty-title">Historial listo para verificar</div>
+            Pulsa <b>Comprobar integridad</b> para confirmar que cada registro encadenado está intacto.
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <div>
+              <h2>Consumo por departamento (FinOps)</h2>
+              <p>Seguimiento claro de los tokens consumidos hoy y los límites asignados a cada equipo.</p>
+            </div>
+            <button class="soft sm" onclick="refreshTeamsUsage()">↻ Actualizar</button>
+          </div>
+          <div id="teamsUsageBox" class="empty-state">Cargando consumo por departamento...</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast"></div>
+
+  <!-- Friendly Quick Guide Modal -->
+  <div id="guideModal" class="overlay" onclick="if(event.target===this) closeGuideModal()">
+    <div class="modal-card">
+      <div class="section-head" style="margin-bottom:14px;">
+        <div>
+          <h2>Bienvenido a Aegis-GW</h2>
+          <p>En 30 segundos: así protege tu trabajo diario con IA.</p>
+        </div>
+        <button class="soft sm" onclick="closeGuideModal()">Cerrar</button>
+      </div>
+
+      <div class="guide-step">
+        <span class="guide-num">1</span>
+        <div><b>Tus datos personales nunca salen al exterior</b><div class="muted" style="font-size:13px;">Ocultamos nombres, DNIs, IBANs y datos clínicos antes de enviar el texto al modelo, y los restauramos al recibir la respuesta.</div></div>
+      </div>
+      <div class="guide-step">
+        <span class="guide-num">2</span>
+        <div><b>Bloqueo silencioso de trampas y ataques</b><div class="muted" style="font-size:13px;">Nuestro motor local revisa cada texto en milisegundos usando solo CPU (0 MiB de GPU).</div></div>
+      </div>
+      <div class="guide-step">
+        <span class="guide-num">3</span>
+        <div><b>Tú decides ante cualquier acción delicada</b><div class="muted" style="font-size:13px;">Si un agente intenta hacer algo arriesgado, te aparecerá en <b>Aprobaciones</b> para darle permiso o frenarlo.</div></div>
+      </div>
+      <div class="guide-step">
+        <span class="guide-num">4</span>
+        <div><b>Certificados listos para auditoría</b><div class="muted" style="font-size:13px;">En <b>Informes y Uso</b> puedes verificar la cadena BLAKE3 y bajar informes DPO filtrados por proyecto.</div></div>
+      </div>
+
+      <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border); font-size:12.5px; color:var(--muted);">
+        Atajos útiles: <kbd>1</kbd>–<kbd>5</kbd> cambiar de vista · <kbd>/</kbd> buscar · <kbd>Esc</kbd> cerrar · <kbd>Ctrl+↵</kbd> analizar texto
+      </div>
+    </div>
+  </div>
+
+  <!-- Auth Login Modal -->
+  <div id="authModal" class="overlay">
+    <div class="modal-card" style="max-width:430px;">
+      <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px;">
+        <span class="logo-mark">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        </span>
+        <div>
+          <div style="font-size:17px; font-weight:800;">Hola, inicia sesión</div>
+          <div class="muted" style="font-size:13px;">Acceso al Plano de Control de Aegis-GW</div>
+        </div>
+      </div>
+      <p class="muted" style="font-size:13.5px; margin:0 0 14px;">Escribe tu clave de operador configurada en <code>[admin_auth]</code>. Solo se recuerda mientras tengas esta pestaña abierta.</p>
+      <form onsubmit="submitAdminLogin(event)">
+        <input id="adminKeyInput" type="password" placeholder="Tu clave de acceso..." autocomplete="current-password" style="width:100%;" />
+        <div id="authErr" class="err" style="font-size:13px; margin-top:8px; min-height:18px;"></div>
+        <div style="display:flex; justify-content:flex-end; margin-top:12px;">
+          <button type="submit">Entrar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/_ui/app.js"></script>
+</body>
+</html>

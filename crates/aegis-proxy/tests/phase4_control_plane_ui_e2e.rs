@@ -79,12 +79,40 @@ async fn e2e_control_plane_security_overview_taint_pins_unpin_audit_and_playgrou
     let client = reqwest::Client::new();
     let base = format!("http://{addr}");
 
-    // 1. Web Console HTML serves cleanly with all 5 tabs
+    // 1. Web Console HTML, CSS, and JS serve cleanly (air-gapped embedded assets)
     let html = client.get(format!("{base}/_ui")).send().await.unwrap().text().await.unwrap();
     assert!(html.contains("Cola HITL"));
     assert!(html.contains("Firewall MCP &amp; Taint IFC"));
     assert!(html.contains("Playground Tier-0 + Tier-1"));
     assert!(html.contains("Auditoría BLAKE3"));
+    assert!(html.contains("href=\"/_ui/styles.css\""));
+    assert!(html.contains("src=\"/_ui/app.js\""));
+
+    let css_resp = client.get(format!("{base}/_ui/styles.css")).send().await.unwrap();
+    assert_eq!(css_resp.status(), 200);
+    assert!(
+        css_resp
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("text/css")
+    );
+    assert!(css_resp.text().await.unwrap().contains(":root"));
+
+    let js_resp = client.get(format!("{base}/_ui/app.js")).send().await.unwrap();
+    assert_eq!(js_resp.status(), 200);
+    assert!(
+        js_resp
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("javascript")
+    );
+    assert!(js_resp.text().await.unwrap().contains("function init("));
 
     // 2. Security overview reflects armed session + pin + quarantine
     let ov: Value = client
@@ -199,10 +227,12 @@ async fn e2e_control_plane_security_overview_taint_pins_unpin_audit_and_playgrou
 
 #[test]
 fn admin_ui_enforces_airgapped_zero_cdn_and_valid_dom_handlers() {
-    let html = include_str!("../src/admin_ui.html");
+    let html = include_str!("../src/ui/index.html");
+    let css = include_str!("../src/ui/styles.css");
+    let script_js = include_str!("../src/ui/app.js");
 
     // 1. Strict air-gapped invariant: zero external CDNs or remote script/stylesheet fetches
-    let lower = html.to_ascii_lowercase();
+    let lower = format!("{html}\n{css}\n{script_js}").to_ascii_lowercase();
     for forbidden in [
         "<script src=\"http",
         "<link href=\"http",
@@ -217,8 +247,10 @@ fn admin_ui_enforces_airgapped_zero_cdn_and_valid_dom_handlers() {
         );
     }
 
-    // 2. All 5 primary tabs and critical DOM containers must exist
+    // 2. All 5 primary tabs, embedded local assets, and critical DOM containers must exist
     for required_fragment in [
+        "href=\"/_ui/styles.css\"",
+        "src=\"/_ui/app.js\"",
         "data-tab=\"overview\"",
         "data-tab=\"playground\"",
         "data-tab=\"hitl\"",
@@ -235,13 +267,8 @@ fn admin_ui_enforces_airgapped_zero_cdn_and_valid_dom_handlers() {
         );
     }
 
-    // 3. Every static `onclick="fnName(...)"` handler in the HTML body must be defined in `<script>`
-    let script_start = html.find("<script>").expect("inline <script> block");
-    let script_end = html.rfind("</script>").expect("closing </script> tag");
-    let body_html = &html[..script_start];
-    let script_js = &html[script_start..script_end];
-
-    let mut cursor = body_html;
+    // 3. Every static `onclick="fnName(...)"` handler in index.html must be defined in app.js
+    let mut cursor = html;
     let mut checked = 0usize;
     while let Some(pos) = cursor.find("onclick=\"") {
         let rest = &cursor[pos + 9..];
@@ -263,7 +290,7 @@ fn admin_ui_enforces_airgapped_zero_cdn_and_valid_dom_handlers() {
                 let async_def = format!("async function {fn_name}(");
                 assert!(
                     script_js.contains(&sync_def) || script_js.contains(&async_def),
-                    "HTML onclick handler '{fn_name}' is not defined in admin_ui.html <script>"
+                    "HTML onclick handler '{fn_name}' is not defined in ui/app.js"
                 );
                 checked += 1;
             }
@@ -271,6 +298,6 @@ fn admin_ui_enforces_airgapped_zero_cdn_and_valid_dom_handlers() {
     }
     assert!(
         checked >= 20,
-        "expected at least 20 verified onclick handlers in admin_ui.html, checked {checked}"
+        "expected at least 20 verified onclick handlers in ui/index.html, checked {checked}"
     );
 }

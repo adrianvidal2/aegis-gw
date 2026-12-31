@@ -1,3 +1,4 @@
+pub mod ocr;
 pub mod vision;
 
 use std::io::{Cursor, Read};
@@ -12,9 +13,11 @@ use quick_xml::events::Event;
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
+pub use ocr::{
+    CommandOcrEngine, HttpOcrEngine, ImageFormat, ImageOcrEngine, NoopOcrEngine, build_ocr_engine,
+};
 pub use vision::{
-    CommandOcrEngine, HttpOcrEngine, ImageFormat, ImageInspection, ImageOcrEngine, NoopOcrEngine,
-    VisionDlpVerdict, build_ocr_engine, detect_image_format, evaluate_image_dlp,
+    ImageInspection, VisionDlpVerdict, detect_image_format, evaluate_image_dlp,
     inspect_image_structure,
 };
 

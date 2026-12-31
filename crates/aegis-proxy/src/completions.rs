@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aegis_core::{
-    EntityKind, GatewayMode, MtlsPeerIdentity, PolicyDecision, Priority, SemanticReport,
-    TeamPolicyConfig, UpstreamProvider,
+    EntityKind, GatewayMode, MtlsPeerIdentity, PolicyDecision, SemanticReport, TeamPolicyConfig,
+    UpstreamProvider,
 };
 use aegis_telemetry::{
     EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord, resolve_local_tcp_peer,
@@ -22,9 +22,8 @@ use crate::GatewayState;
 use crate::dlp_guard::{inspect_inline_attachments, is_session_tainted, session_known_values};
 use crate::output_guard::apply_output_guard;
 use crate::pipeline::{
-    attach_aegis_headers, enforce_team_ingress_policy, extract_engagement_id, json_error,
-    parse_mode_header, policy_blocked_error, reject_ingress_policy, resolve_identity_fast,
-    resolve_session_id, scope_session_with_engagement, truncate_preview,
+    IngressSummary, LlmIngressCtx, LlmIngressOptions, ScanAccum, attach_aegis_headers, json_error,
+    policy_blocked_error, prepare_llm_ingress, reject_ingress_policy, truncate_preview,
 };
 use crate::scheduler::SchedulerError;
 use crate::sse_parser::SseStreamInspector;
@@ -50,89 +49,37 @@ pub(crate) async fn handle_chat_completions_with_override(
     model_override: Option<String>,
     azure_api_version: Option<String>,
 ) -> Response {
-    let ingress_start = Instant::now();
-
-    let (identity, needs_async_peer_lookup, key_priority, key_max_tokens_cap, key_rpm_limit) =
-        match resolve_identity_fast(&state, peer_addr, &headers, mtls.map(|Extension(m)| m)).await {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-
-    // Enforce per-key RPM rate limit if configured
-    if let Some(rpm) = key_rpm_limit
-        && let Err(retry_after) = state.rpm_limiter.check_and_record(&identity.user, rpm)
+    let LlmIngressCtx {
+        ingress_start,
+        identity,
+        needs_async_peer_lookup,
+        key_max_tokens_cap,
+        mut payload,
+        model,
+        stream,
+        priority,
+        effective_mode,
+        team_policy,
+        engagement_id,
+        session_id,
+    } = match prepare_llm_ingress(
+        &state,
+        peer_addr,
+        mtls.map(|Extension(m)| m),
+        &headers,
+        &body_bytes,
+        LlmIngressOptions {
+            model_override: model_override.clone(),
+            default_model: "default",
+            stream_override: None,
+            route_label: None,
+        },
+    )
+    .await
     {
-        state.telemetry.push_event(
-            EventLevel::Policy,
-            None,
-            format!(
-                "RPM limit ({rpm}/min) exceeded for user '{}' — retry after {retry_after}s",
-                identity.user
-            ),
-        );
-        let mut resp = json_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            format!("rate limit exceeded ({rpm} rpm); retry after {retry_after}s"),
-        );
-        if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, v);
-        }
-        return resp;
-    }
-
-    let mut payload: Value = match serde_json::from_slice(&body_bytes) {
-        Ok(v) => v,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                format!("invalid JSON body: {err}"),
-            );
-        }
-    };
-
-    let model = model_override
-        .clone()
-        .unwrap_or_else(|| {
-            payload
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or("default")
-                .to_string()
-        });
-
-    let stream = payload
-        .get("stream")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    // Priority: explicit header > API key default > Normal
-    let priority = headers
-        .get("x-gw-priority")
-        .and_then(|v| v.to_str().ok())
-        .and_then(Priority::from_header_str)
-        .unwrap_or(key_priority);
-
-    // Effective mode: X-GW-Mode header overrides default_mode, unless team policy forces a mode
-    let requested_mode = headers
-        .get("x-gw-mode")
-        .and_then(|v| v.to_str().ok())
-        .and_then(parse_mode_header)
-        .unwrap_or_else(|| state.config.routing.default_mode.clone());
-
-    let (effective_mode, team_policy) =
-        match enforce_team_ingress_policy(&state, &identity, &model, requested_mode) {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
-
-    let engagement_id = match extract_engagement_id(&headers) {
-        Ok(v) => v,
+        Ok(ctx) => ctx,
         Err(resp) => return resp,
     };
-    let session_id = scope_session_with_engagement(
-        resolve_session_id(&headers, &identity, &payload),
-        engagement_id.as_deref(),
-    );
 
     // Inspect inline document attachments (`input_file` / base64 docs) via aegis-dlp
     if let Err((rule, reason)) =
@@ -173,9 +120,6 @@ pub(crate) async fn handle_chat_completions_with_override(
     let mut anonymized_prompt_preview = String::new();
 
     if matches!(effective_mode, GatewayMode::Anonymize | GatewayMode::Hybrid) {
-        if let Some(ref ha) = state.ha_sync {
-            ha.pull_vault_if_missing(&state.vault, &session_id).await;
-        }
         match anonymize_messages_payload(
             &state,
             &session_id,
@@ -216,21 +160,22 @@ pub(crate) async fn handle_chat_completions_with_override(
                     } else {
                         None
                     };
-                    return reject_ingress_policy(
-                        &state,
-                        &identity,
-                        &model,
-                        effective_mode,
+                    let summary = IngressSummary {
+                        identity: &identity,
+                        model: &model,
+                        mode: effective_mode,
                         priority,
                         stream,
                         ingress_start,
+                        engagement_id: engagement_id.as_deref(),
+                    };
+                    let accum = ScanAccum {
+                        redactions: redaction_summaries,
+                        detected_kinds,
                         tier0_us,
                         vault_us,
-                        redaction_summaries.len() as u32,
-                        engagement_id.clone(),
-                        block,
-                        blocked_trace,
-                    );
+                    };
+                    return reject_ingress_policy(&state, &summary, &accum, block, blocked_trace);
                 }
             }
             Err(err) => {
@@ -263,18 +208,19 @@ pub(crate) async fn handle_chat_completions_with_override(
                 } else {
                     None
                 };
-                return reject_ingress_policy(
-                    &state,
-                    &identity,
-                    &model,
-                    effective_mode,
+                let summary = IngressSummary {
+                    identity: &identity,
+                    model: &model,
+                    mode: effective_mode,
                     priority,
                     stream,
                     ingress_start,
-                    0,
-                    0,
-                    0,
-                    engagement_id.clone(),
+                    engagement_id: engagement_id.as_deref(),
+                };
+                return reject_ingress_policy(
+                    &state,
+                    &summary,
+                    &ScanAccum::default(),
                     block,
                     blocked_trace,
                 );
