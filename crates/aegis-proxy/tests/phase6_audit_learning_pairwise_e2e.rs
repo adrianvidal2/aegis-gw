@@ -487,9 +487,11 @@ async fn al2_engagement_vault_isolation_and_per_client_compliance_certificate() 
     assert!(!txt_b.contains("12345678Z"), "cross-client Vault bleed detected!");
 
     // Both upstream payloads must have received `<DNI_1>` because each engagement has its own Vault!
-    let bodies = capture.bodies.lock().unwrap();
-    assert!(bodies[0].to_string().contains("<DNI_1>"));
-    assert!(bodies[1].to_string().contains("<DNI_1>"));
+    {
+        let bodies = capture.bodies.lock().unwrap();
+        assert!(bodies[0].to_string().contains("<DNI_1>"));
+        assert!(bodies[1].to_string().contains("<DNI_1>"));
+    }
 
     // Poll until the async audit writer flushes both engagement records on loaded CI runners
     let mut rep = serde_json::Value::Null;

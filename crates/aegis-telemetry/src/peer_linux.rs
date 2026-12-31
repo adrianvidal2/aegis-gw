@@ -22,10 +22,10 @@ const PEER_CACHE_TTL: Duration = Duration::from_secs(30);
 /// Executes in < 1 μs with zero syscalls.
 pub fn lookup_cached_local_peer(peer: SocketAddr, local: SocketAddr) -> Option<LocalPeerInfo> {
     let cache = PEER_CACHE.get_or_init(DashMap::new);
-    if let Some(entry) = cache.get(&(peer, local)) {
-        if entry.cached_at.elapsed() <= PEER_CACHE_TTL {
-            return Some(entry.info.clone());
-        }
+    if let Some(entry) = cache.get(&(peer, local))
+        && entry.cached_at.elapsed() <= PEER_CACHE_TTL
+    {
+        return Some(entry.info.clone());
     }
     None
 }

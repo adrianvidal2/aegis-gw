@@ -20,7 +20,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use zeroize::Zeroizing;
 
 use crate::GatewayState;
-use crate::completions::{
+use crate::pipeline::{
     attach_aegis_headers, enforce_team_ingress_policy, extract_engagement_id, json_error,
     parse_mode_header, policy_blocked_error, reject_ingress_policy, resolve_identity_fast,
     resolve_session_id, scope_session_with_engagement, truncate_preview,

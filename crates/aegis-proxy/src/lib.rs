@@ -7,6 +7,7 @@ pub mod ha_redis;
 pub mod mcp_http;
 pub mod oidc;
 pub mod output_guard;
+pub mod pipeline;
 pub mod rate_limit;
 pub mod responses;
 pub mod scheduler;
@@ -553,13 +554,11 @@ async fn admin_auth_middleware(
         } else {
             None
         }
-    } else if method == Method::POST && path.starts_with("/_admin/hitl/") && path.ends_with("/decide") {
-        if !identity.role.can_decide_hitl() {
-            Some("admin|soc_analyst")
-        } else {
-            None
-        }
-    } else if method == Method::GET && path == "/_admin/learning/recommendations" {
+    } else if (method == Method::POST
+        && path.starts_with("/_admin/hitl/")
+        && path.ends_with("/decide"))
+        || (method == Method::GET && path == "/_admin/learning/recommendations")
+    {
         if !identity.role.can_decide_hitl() {
             Some("admin|soc_analyst")
         } else {

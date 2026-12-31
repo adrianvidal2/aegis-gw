@@ -105,10 +105,10 @@ fn f1_fuzz_sse_rehydrator_extreme_chunk_fragmentation_and_utf8() {
             if data == "[DONE]" || data.is_empty() {
                 continue;
             }
-            if let Ok(v) = serde_json::from_str::<Value>(data) {
-                if let Some(c) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
-                    reconstructed.push_str(c);
-                }
+            if let Ok(v) = serde_json::from_str::<Value>(data)
+                && let Some(c) = v.pointer("/choices/0/delta/content").and_then(Value::as_str)
+            {
+                reconstructed.push_str(c);
             }
         }
         assert_eq!(reconstructed, expected_content);
@@ -307,9 +307,11 @@ async fn f3_fuzz_hostile_json_and_crlf_headers_across_openai_anthropic_mcp() {
 
 #[test]
 fn f4_fuzz_tier0_anti_redos_linear_time_guarantee() {
-    let mut cfg = AnonymizerConfig::default();
-    cfg.internal_domains = vec![".corp.internal".to_string(), ".bank.local".to_string()];
-    cfg.custom_terms = vec!["Proyecto-Olimpo".to_string(), "Cliente-Secreto".to_string()];
+    let cfg = AnonymizerConfig {
+        internal_domains: vec![".corp.internal".to_string(), ".bank.local".to_string()],
+        custom_terms: vec!["Proyecto-Olimpo".to_string(), "Cliente-Secreto".to_string()],
+        ..Default::default()
+    };
     let tier0 = Tier0Engine::new(&cfg).unwrap();
 
     let mut payloads: Vec<String> = Vec::with_capacity(200);

@@ -46,10 +46,10 @@ jobs:
         with:
           key: release-${{ matrix.artifact }}
 
-      - name: Verify workspace tests
-        run: cargo test --workspace
+      - name: Verify workspace tests (--locked)
+        run: cargo test --locked --workspace
 
-      - name: Build optimized --release binary
+      - name: Build optimized --release binary (--locked)
         shell: bash
         run: |
           if [[ "${RUNNER_OS}" == "macOS" ]]; then
@@ -57,7 +57,7 @@ jobs:
             CLANG_RT_DIR="$(clang --print-resource-dir)/lib/darwin"
             export RUSTFLAGS="-L native=${CLANG_RT_DIR} -l static=clang_rt.osx"
           fi
-          cargo build --release --bin aegis-gw
+          cargo build --locked --release --bin aegis-gw
 
       - name: Package release tarball
         run: |

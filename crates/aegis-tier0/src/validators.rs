@@ -186,7 +186,7 @@ pub fn validate_luhn_card(raw: &str) -> bool {
         return false;
     }
     // Major card schemes start with 3 (Amex/JCB), 4 (Visa), 5 (MC), 6 (Discover)
-    if !matches!(digits[0], 3 | 4 | 5 | 6) {
+    if !matches!(digits[0], 3..=6) {
         return false;
     }
     // Reject trivial repeated digits like 4444444444444444
@@ -207,7 +207,7 @@ pub fn validate_luhn_card(raw: &str) -> bool {
         sum += v;
         double = !double;
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 /// Returns true if an IPv4 address belongs to private/internal/link-local corporate space.

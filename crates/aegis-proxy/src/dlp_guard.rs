@@ -20,7 +20,7 @@ use bytes::Bytes;
 use serde_json::Value;
 
 use crate::GatewayState;
-use crate::completions::{
+use crate::pipeline::{
     json_error, policy_blocked_error, resolve_identity_fast, resolve_session_id,
 };
 
@@ -691,7 +691,7 @@ fn extract_multipart_file_parts(body: &[u8], boundary: &str) -> Vec<MultipartFil
         // Trim trailing CRLF before next boundary
         if end >= start + 2 && &body[end - 2..end] == b"\r\n" {
             end -= 2;
-        } else if end >= start + 1 && body[end - 1] == b'\n' {
+        } else if end > start && body[end - 1] == b'\n' {
             end -= 1;
         }
         if start >= end {
@@ -728,12 +728,12 @@ fn extract_multipart_file_parts(body: &[u8], boundary: &str) -> Vec<MultipartFil
                 } else if lower.contains("name=\"file\"") || lower.contains("name=file") {
                     is_file = true;
                 }
-            } else if lower.starts_with("content-type:") {
-                if let Some((_, v)) = line.split_once(':') {
-                    let trimmed = v.trim();
-                    if !trimmed.is_empty() {
-                        content_type = Some(trimmed.to_string());
-                    }
+            } else if lower.starts_with("content-type:")
+                && let Some((_, v)) = line.split_once(':')
+            {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    content_type = Some(trimmed.to_string());
                 }
             }
         }

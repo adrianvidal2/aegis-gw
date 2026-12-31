@@ -62,7 +62,7 @@ mod tests {
         assert!(limiter.check_and_record("user-a", 2).is_ok());
         assert!(limiter.check_and_record("user-a", 2).is_ok());
         let err = limiter.check_and_record("user-a", 2).unwrap_err();
-        assert!(err >= 1 && err <= 60);
+        assert!((1..=60).contains(&err));
         // Independent user is unaffected
         assert!(limiter.check_and_record("user-b", 2).is_ok());
     }

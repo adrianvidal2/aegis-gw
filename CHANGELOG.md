@@ -4,6 +4,15 @@ All notable changes to **aegis-gw** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] — 2026-12-31
+
+### Maintainability, Clean-Code & Reproducible Builds
+- **Zero-Warning Strict Clippy Gate:** Resolved all 46 Clippy warnings across all 12 crates and 16 integration test suites (including dropping a `MutexGuard` held across `.await` in `phase6_audit_learning_pairwise_e2e`) and promoted `cargo clippy --locked --workspace --all-targets -- -D warnings` to a hard gate in CI.
+- **Shared Cross-Provider Data Plane Pipeline (`crates/aegis-proxy/src/pipeline.rs`):** Extracted identity resolution, engagement scoping, team ingress enforcement, cached Tier-0/Tier-1 text scanning & anonymization, blocked-ingress telemetry (`record_blocked_ingress`), and HTTP error/header helpers out of `completions.rs` (-504 lines), `responses.rs` (-164 lines), and `gemini.rs` (-44 lines) into one cohesive module, eliminating cross-provider coupling.
+- **Modularized Core Configuration (`crates/aegis-core/src/config/`):** Split the 2,001-line `config.rs` monolith into `config/mod.rs` (436 lines), `config/security.rs` (853 lines), and `config/server.rs` (734 lines) with 100% backward-compatible public re-exports.
+- **Deterministic Reproducible Builds (`Cargo.lock`):** Committed `Cargo.lock` and switched `Dockerfile`, `ci.yml`, and `release.yml` to `--locked` builds for bit-reproducible dependency resolution and exact SPDX SBOM / SLSA provenance.
+- **Automated Air-Gapped Web Console (`/_ui`) Integrity Checks:** Added `admin_ui_enforces_airgapped_zero_cdn_and_valid_dom_handlers` verifying zero external CDN links, required DOM containers, and matching JS definitions for every `onclick` handler, plus `node --check` JS syntax verification in CI.
+
 ## [1.2.0] — 2026-12-31
 
 ### Added — Vision DLP Layer-B OCR Backends (`aegis-core`, `aegis-dlp`, `aegis-proxy`)

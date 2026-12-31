@@ -29,20 +29,31 @@ jobs:
       - name: Cache Cargo registry & build
         uses: Swatinem/rust-cache@v2
 
-      - name: Run full workspace tests (100+ tests)
-        run: cargo test --workspace
+      - name: Run full workspace tests (115+ tests, --locked)
+        run: cargo test --locked --workspace
 
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets
+      - name: Run strict Clippy (-D warnings, --locked)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Verify embedded Web Console JS syntax (air-gapped /_ui)
+        run: |
+          python3 -c '
+          import re
+          html = open("crates/aegis-proxy/src/admin_ui.html", encoding="utf-8").read()
+          scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
+          assert len(scripts) == 1, f"expected 1 inline script block, found {len(scripts)}"
+          open("/tmp/admin_ui_check.js", "w", encoding="utf-8").write(scripts[0])
+          '
+          node --check /tmp/admin_ui_check.js
 
       - name: Validate dev, quickstart, and production config templates
         run: |
-          cargo run --bin aegis-gw -- check-config -c config/aegis-gw.example.toml
-          cargo run --bin aegis-gw -- check-config -c config/aegis-gw.production.example.toml
-          cargo run --bin aegis-gw -- check-config -c deploy/quickstart.toml
+          cargo run --locked --bin aegis-gw -- check-config -c config/aegis-gw.example.toml
+          cargo run --locked --bin aegis-gw -- check-config -c config/aegis-gw.production.example.toml
+          cargo run --locked --bin aegis-gw -- check-config -c deploy/quickstart.toml
 
       - name: Run 6-family offensive Red-Team audit (SARIF 2.1.0 + fail-on-bypass)
-        run: cargo run --bin aegis-gw -- redteam --out-sarif aegis-redteam.sarif --fail-on-bypass
+        run: cargo run --locked --bin aegis-gw -- redteam --out-sarif aegis-redteam.sarif --fail-on-bypass
 
       - name: Upload Red-Team SARIF 2.1.0 to GitHub Code Scanning
         if: ${{ !cancelled() && hashFiles('aegis-redteam.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}

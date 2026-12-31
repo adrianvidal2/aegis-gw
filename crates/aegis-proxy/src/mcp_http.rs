@@ -13,7 +13,7 @@ use bytes::Bytes;
 use serde_json::{Value, json};
 
 use crate::GatewayState;
-use crate::completions::{
+use crate::pipeline::{
     attach_aegis_headers, extract_engagement_id, json_error, resolve_identity_fast,
     scope_session_with_engagement,
 };

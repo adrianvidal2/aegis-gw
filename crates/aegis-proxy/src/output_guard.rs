@@ -144,19 +144,18 @@ fn scan_markdown_images(
             {
                 let url_raw = text[close_br + 2..close_paren].trim();
                 if let Some((host, suspicious)) = inspect_image_url(url_raw, cfg, session_is_tainted)
+                    && suspicious
                 {
-                    if suspicious {
-                        findings.push(OutputGuardFinding {
-                            rule: "output_guard:markdown_exfiltration",
-                            detail: format!(
-                                "blocked Markdown image exfiltration vector targeting host '{host}'"
-                            ),
-                        });
-                        out.push_str(&format!("[AEGIS_BLOCKED_IMAGE_EXFIL: {host}]"));
-                        modified = true;
-                        i = close_paren + 1;
-                        continue;
-                    }
+                    findings.push(OutputGuardFinding {
+                        rule: "output_guard:markdown_exfiltration",
+                        detail: format!(
+                            "blocked Markdown image exfiltration vector targeting host '{host}'"
+                        ),
+                    });
+                    out.push_str(&format!("[AEGIS_BLOCKED_IMAGE_EXFIL: {host}]"));
+                    modified = true;
+                    i = close_paren + 1;
+                    continue;
                 }
             }
         }

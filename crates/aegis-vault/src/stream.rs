@@ -17,7 +17,7 @@ impl StreamRehydrator {
     pub fn new(mut entries: Vec<(String, Zeroizing<String>)>) -> Self {
         entries.retain(|(tok, _)| !tok.is_empty());
         // Sort longest first so exact match checks prefer longer tokens
-        entries.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        entries.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
 
         let mut start_bytes = [false; 256];
         for (tok, _) in &entries {

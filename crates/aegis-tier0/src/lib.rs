@@ -487,18 +487,19 @@ fn scan_pem_private_keys(text: &str, spans: &mut Vec<Span>) {
         };
         let header_end = after_begin + rel_line_close + 5;
         let header = &text[start..header_end];
-        if header.contains("PRIVATE KEY") && !header.contains('\n') {
-            if let Some(rel_end_marker) = text[header_end..].find("-----END ") {
-                let end_marker_start = header_end + rel_end_marker;
-                let after_end_prefix = end_marker_start + 9;
-                if let Some(rel_end_close) = text[after_end_prefix..].find("-----") {
-                    let end = after_end_prefix + rel_end_close + 5;
-                    let footer = &text[end_marker_start..end];
-                    if footer.contains("PRIVATE KEY") && end - start <= 16384 {
-                        push_span(spans, start, end, EntityKind::SecretKey, 1.0, "tier0:pem");
-                        cursor = end;
-                        continue;
-                    }
+        if header.contains("PRIVATE KEY")
+            && !header.contains('\n')
+            && let Some(rel_end_marker) = text[header_end..].find("-----END ")
+        {
+            let end_marker_start = header_end + rel_end_marker;
+            let after_end_prefix = end_marker_start + 9;
+            if let Some(rel_end_close) = text[after_end_prefix..].find("-----") {
+                let end = after_end_prefix + rel_end_close + 5;
+                let footer = &text[end_marker_start..end];
+                if footer.contains("PRIVATE KEY") && end - start <= 16384 {
+                    push_span(spans, start, end, EntityKind::SecretKey, 1.0, "tier0:pem");
+                    cursor = end;
+                    continue;
                 }
             }
         }
@@ -687,8 +688,10 @@ mod tests {
 
     #[test]
     fn detects_spanish_pii_secrets_pem_and_utf8_offsets() {
-        let mut cfg = AnonymizerConfig::default();
-        cfg.custom_terms = vec!["ProyectoFenrir".to_string()];
+        let cfg = AnonymizerConfig {
+            custom_terms: vec!["ProyectoFenrir".to_string()],
+            ..Default::default()
+        };
         let engine = Tier0Engine::new(&cfg).unwrap();
 
         let text = "Ñoño llamó desde +34 612 345 678 con DNI 12345678Z, IBAN ES91 2100 0418 4502 0005 1332, \

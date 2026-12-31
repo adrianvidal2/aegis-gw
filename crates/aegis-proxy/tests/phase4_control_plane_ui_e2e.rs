@@ -196,3 +196,81 @@ async fn e2e_control_plane_security_overview_taint_pins_unpin_audit_and_playgrou
     srv.abort();
     let _ = std::fs::remove_file(&audit_path);
 }
+
+#[test]
+fn admin_ui_enforces_airgapped_zero_cdn_and_valid_dom_handlers() {
+    let html = include_str!("../src/admin_ui.html");
+
+    // 1. Strict air-gapped invariant: zero external CDNs or remote script/stylesheet fetches
+    let lower = html.to_ascii_lowercase();
+    for forbidden in [
+        "<script src=\"http",
+        "<link href=\"http",
+        "fonts.googleapis.com",
+        "cdn.jsdelivr.net",
+        "unpkg.com",
+        "cdnjs.cloudflare.com",
+    ] {
+        assert!(
+            !lower.contains(forbidden),
+            "air-gapped Web Console /_ui must not reference external asset '{forbidden}'"
+        );
+    }
+
+    // 2. All 5 primary tabs and critical DOM containers must exist
+    for required_fragment in [
+        "data-tab=\"overview\"",
+        "data-tab=\"playground\"",
+        "data-tab=\"hitl\"",
+        "data-tab=\"mcp\"",
+        "data-tab=\"audit\"",
+        "id=\"quarantineBox\"",
+        "id=\"diffOrig\"",
+        "id=\"pgAnon\"",
+        "id=\"pgReh\"",
+    ] {
+        assert!(
+            html.contains(required_fragment),
+            "missing required Web Console DOM element '{required_fragment}'"
+        );
+    }
+
+    // 3. Every static `onclick="fnName(...)"` handler in the HTML body must be defined in `<script>`
+    let script_start = html.find("<script>").expect("inline <script> block");
+    let script_end = html.rfind("</script>").expect("closing </script> tag");
+    let body_html = &html[..script_start];
+    let script_js = &html[script_start..script_end];
+
+    let mut cursor = body_html;
+    let mut checked = 0usize;
+    while let Some(pos) = cursor.find("onclick=\"") {
+        let rest = &cursor[pos + 9..];
+        let Some(end_q) = rest.find('"') else { break };
+        let expr = rest[..end_q].trim();
+        cursor = &rest[end_q + 1..];
+
+        // Extract top-level function name (skip inline `if(...) fn()` guard handled explicitly)
+        let candidate = if let Some(after) = expr.strip_prefix("if(event.target===this)") {
+            after.trim()
+        } else {
+            expr
+        };
+        if let Some(paren) = candidate.find('(') {
+            let fn_name = candidate[..paren].trim();
+            if !fn_name.is_empty() && fn_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                let sync_def = format!("function {fn_name}(");
+                let async_def = format!("async function {fn_name}(");
+                assert!(
+                    script_js.contains(&sync_def) || script_js.contains(&async_def),
+                    "HTML onclick handler '{fn_name}' is not defined in admin_ui.html <script>"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(
+        checked >= 20,
+        "expected at least 20 verified onclick handlers in admin_ui.html, checked {checked}"
+    );
+}

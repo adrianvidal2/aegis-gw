@@ -9,7 +9,8 @@ use bytes::Bytes;
 use serde::Deserialize;
 
 use crate::GatewayState;
-use crate::completions::{handle_chat_completions_with_override, json_error};
+use crate::completions::handle_chat_completions_with_override;
+use crate::pipeline::json_error;
 use crate::responses::handle_openai_responses_with_override;
 
 #[derive(Debug, Deserialize, Default)]

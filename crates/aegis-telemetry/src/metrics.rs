@@ -526,20 +526,21 @@ impl TelemetryStore {
             return;
         }
 
-        if let Ok(mut recent) = self.recent_requests.write() {
-            if let Some(req) = recent.iter_mut().find(|r| r.id == id) {
-                if req.auth_source == "anonymous" || req.auth_source == "local_proc_uid" {
-                    req.user = user;
-                    req.auth_source = "local_proc_uid".to_string();
-                }
-                req.actor = actor;
-                req.process_name = peer.process_name;
-                req.pid = peer.pid;
+        if let Ok(mut recent) = self.recent_requests.write()
+            && let Some(req) = recent.iter_mut().find(|r| r.id == id)
+        {
+            if req.auth_source == "anonymous" || req.auth_source == "local_proc_uid" {
+                req.user = user;
+                req.auth_source = "local_proc_uid".to_string();
             }
+            req.actor = actor;
+            req.process_name = peer.process_name;
+            req.pid = peer.pid;
         }
         self.broadcast_snapshot();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_streaming_progress(
         &self,
         id: u64,
@@ -616,24 +617,23 @@ impl TelemetryStore {
         self.total_redacted_entities
             .fetch_add(req.redacted_entities as u64, Ordering::Relaxed);
 
-        if let Some(ttft) = req.ttft_ms {
-            if let Ok(mut guard) = self.ttft_samples.write() {
-                if guard.len() >= 256 {
-                    guard.pop_front();
-                }
-                guard.push_back(ttft);
+        if let Some(ttft) = req.ttft_ms
+            && let Ok(mut guard) = self.ttft_samples.write()
+        {
+            if guard.len() >= 256 {
+                guard.pop_front();
             }
+            guard.push_back(ttft);
         }
         if let Some(tps) = decode_tok_s
             && tps.is_finite()
             && tps > 0.0
+            && let Ok(mut guard) = self.tok_s_history.write()
         {
-            if let Ok(mut guard) = self.tok_s_history.write() {
-                if guard.len() >= 60 {
-                    guard.pop_front();
-                }
-                guard.push_back(tps);
+            if guard.len() >= 60 {
+                guard.pop_front();
             }
+            guard.push_back(tps);
         }
 
         if let Some(ref tx) = self.audit_tx {
@@ -780,7 +780,7 @@ impl TelemetryStore {
     pub fn snapshot(&self) -> GatewaySnapshot {
         let mut active: Vec<RequestSnapshot> =
             self.active_requests.iter().map(|e| e.value().clone()).collect();
-        active.sort_by(|a, b| b.id.cmp(&a.id));
+        active.sort_by_key(|a| std::cmp::Reverse(a.id));
 
         let recent_requests = self
             .recent_requests

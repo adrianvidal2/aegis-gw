@@ -24,14 +24,14 @@ use zeroize::Zeroizing;
 
 use crate::GatewayState;
 use crate::azure::is_safe_azure_segment;
-use crate::completions::{
-    attach_aegis_headers, enforce_team_ingress_policy, extract_engagement_id, json_error,
-    parse_mode_header, policy_blocked_error, resolve_identity_fast, resolve_session_id,
-    scope_session_with_engagement, truncate_preview,
-};
 use crate::dlp_guard::{inspect_inline_attachments, is_session_tainted, session_known_values};
 use crate::output_guard::apply_output_guard;
-use crate::responses::scan_and_optionally_anonymize;
+use crate::pipeline::{
+    attach_aegis_headers, enforce_team_ingress_policy, extract_engagement_id, json_error,
+    parse_mode_header, policy_blocked_error, record_blocked_ingress, resolve_identity_fast,
+    resolve_session_id, scan_and_optionally_anonymize, scope_session_with_engagement,
+    truncate_preview,
+};
 use crate::scheduler::SchedulerError;
 use crate::sse_rehydrate::MAX_SSE_LINE_BYTES;
 
@@ -154,8 +154,9 @@ pub async fn handle_gemini_generate(
         inspect_inline_attachments(&state, &session_id, &payload, team_policy.as_ref()).await
     {
         let req_id = state.telemetry.next_request_id();
-        record_blocked_gemini(
+        record_blocked_ingress(
             &state,
+            "Gemini",
             req_id,
             &identity,
             &model,
@@ -203,8 +204,9 @@ pub async fn handle_gemini_generate(
                         && tp.is_tool_denied(name)
                     {
                         let req_id = state.telemetry.next_request_id();
-                        record_blocked_gemini(
+                        record_blocked_ingress(
                             &state,
+                            "Gemini",
                             req_id,
                             &identity,
                             &model,
@@ -240,8 +242,9 @@ pub async fn handle_gemini_generate(
                                 "Gemini functionDeclaration '{name}' flagged as tool poisoning ({:.2})",
                                 cached.tool_poisoning_score
                             );
-                            record_blocked_gemini(
+                            record_blocked_ingress(
                                 &state,
+                                "Gemini",
                                 req_id,
                                 &identity,
                                 &model,
@@ -294,8 +297,9 @@ pub async fn handle_gemini_generate(
         }
         Err((rule, reason, decision)) => {
             let req_id = state.telemetry.next_request_id();
-            record_blocked_gemini(
+            record_blocked_ingress(
                 &state,
+                "Gemini",
                 req_id,
                 &identity,
                 &model,
@@ -350,8 +354,9 @@ pub async fn handle_gemini_generate(
                     "local-only entity {trigger_kind:?} detected in hybrid mode on Gemini endpoint, but local_upstream '{}' is not a Gemini provider (fail-closed)",
                     state.config.routing.local_upstream
                 );
-                record_blocked_gemini(
+                record_blocked_ingress(
                     &state,
+                    "Gemini",
                     req_id,
                     &identity,
                     &model,
@@ -800,8 +805,7 @@ async fn inspect_and_anonymize_gemini_payload(
                     .get("text")
                     .and_then(Value::as_str)
                     .map(ToString::to_string)
-                {
-                    if let Some(new_str) = scan_and_optionally_anonymize(
+                    && let Some(new_str) = scan_and_optionally_anonymize(
                         state,
                         session_id,
                         "system",
@@ -816,10 +820,9 @@ async fn inspect_and_anonymize_gemini_payload(
                         vault_us,
                     )
                     .await?
-                    {
-                        part["text"] = Value::String(new_str);
-                        modified = true;
-                    }
+                {
+                    part["text"] = Value::String(new_str);
+                    modified = true;
                 }
             }
         }
@@ -872,8 +875,8 @@ async fn inspect_and_anonymize_gemini_payload(
                                 .get("name")
                                 .and_then(Value::as_str)
                                 .map(ToString::to_string);
-                            if let Some(resp_val) = fr.get_mut("response") {
-                                if walk_and_anonymize_json_value(
+                            if let Some(resp_val) = fr.get_mut("response")
+                                && walk_and_anonymize_json_value(
                                     state,
                                     session_id,
                                     "tool",
@@ -889,9 +892,8 @@ async fn inspect_and_anonymize_gemini_payload(
                                     0,
                                 )
                                 .await?
-                                {
-                                    modified = true;
-                                }
+                            {
+                                modified = true;
                             }
                         }
                     }
@@ -902,6 +904,10 @@ async fn inspect_and_anonymize_gemini_payload(
 
     Ok(modified)
 }
+
+type WalkJsonFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<bool, (String, String, String)>> + Send + 'a>,
+>;
 
 #[allow(clippy::too_many_arguments)]
 fn walk_and_anonymize_json_value<'a>(
@@ -918,9 +924,7 @@ fn walk_and_anonymize_json_value<'a>(
     tier0_us: &'a mut u64,
     vault_us: &'a mut u64,
     depth: usize,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<bool, (String, String, String)>> + Send + 'a>,
-> {
+) -> WalkJsonFuture<'a> {
     Box::pin(async move {
         if depth > 16 {
             return Ok(false);
@@ -1196,54 +1200,6 @@ fn extract_gemini_preview(payload: &Value) -> String {
         }
     }
     truncate_preview(parts.join("\n"), 16 * 1024)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn record_blocked_gemini(
-    state: &GatewayState,
-    req_id: u64,
-    identity: &aegis_core::ClientIdentity,
-    model: &str,
-    priority: Priority,
-    mode: GatewayMode,
-    stream: bool,
-    ingress_start: Instant,
-    rule: &str,
-    reason: &str,
-) {
-    state.telemetry.record_policy_block(rule.contains("trifecta"));
-    state.telemetry.push_event(
-        EventLevel::Policy,
-        Some(req_id),
-        format!("#{req_id} BLOCKED Gemini ingress [{rule}]: {reason}"),
-    );
-    state.telemetry.start_request(
-        req_id,
-        identity,
-        model.to_string(),
-        "policy-guard".to_string(),
-        mode,
-        priority,
-        stream,
-        ingress_start.elapsed().as_micros() as u64,
-        0,
-        0,
-        0,
-    );
-    state.telemetry.finish_request(
-        req_id,
-        StatusCode::FORBIDDEN.as_u16(),
-        RequestPhase::Rejected,
-        0,
-        0,
-        0,
-        0,
-        None,
-        ingress_start.elapsed().as_millis() as u64,
-        None,
-        None,
-        Some(format!("{rule}: {reason}")),
-    );
 }
 
 const MAX_GEMINI_CAPTURE_BYTES: usize = 32 * 1024;

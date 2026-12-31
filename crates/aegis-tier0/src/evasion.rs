@@ -85,13 +85,14 @@ pub fn inspect_evasions(text: &str) -> EvasionReport {
     extract_base64_payloads(text, &mut report.decoded_payloads);
 
     // 3. Dense URL-encoding (`%XX` >= 4 sequences) extraction
-    if text.as_bytes().contains(&b'%') && report.decoded_payloads.len() < MAX_DECODED_SEGMENTS {
-        if let Some(decoded) = try_decode_dense_url_encoding(text) {
-            report.decoded_payloads.push(DecodedPayload {
-                encoding: "url_encoded",
-                text: decoded,
-            });
-        }
+    if text.as_bytes().contains(&b'%')
+        && report.decoded_payloads.len() < MAX_DECODED_SEGMENTS
+        && let Some(decoded) = try_decode_dense_url_encoding(text)
+    {
+        report.decoded_payloads.push(DecodedPayload {
+            encoding: "url_encoded",
+            text: decoded,
+        });
     }
 
     report
@@ -131,10 +132,10 @@ fn map_confusable_char(ch: char) -> Option<(char, bool)> {
         return char::from_u32(cp - 0xFEE0).map(|c| (c, false));
     }
     // Mathematical Bold / Italic / Sans-Serif / Monospace Latin letters & digits (U+1D400..=U+1D7FF)
-    if (0x1D400..=0x1D7FF).contains(&cp) {
-        if let Some(c) = map_math_alnum(cp) {
-            return Some((c, false));
-        }
+    if (0x1D400..=0x1D7FF).contains(&cp)
+        && let Some(c) = map_math_alnum(cp)
+    {
+        return Some((c, false));
     }
 
     // High-frequency Cyrillic & Greek visual homoglyphs of Latin characters

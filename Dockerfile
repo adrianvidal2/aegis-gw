@@ -2,10 +2,10 @@
 FROM rust:1-trixie AS builder
 
 WORKDIR /build
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-RUN cargo build --release --bin aegis-gw \
+RUN cargo build --locked --release --bin aegis-gw \
     && mkdir -p /build/empty_dir
 
 FROM gcr.io/distroless/cc-debian13:nonroot

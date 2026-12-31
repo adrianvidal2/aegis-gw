@@ -250,13 +250,12 @@ impl SseRehydratorPipe {
                         .get(key)
                         .and_then(Value::as_str)
                         .map(ToString::to_string)
+                        && !self.entries.is_empty()
                     {
-                        if !self.entries.is_empty() {
-                            let restored = self.reasoning_reh.push(&rc);
-                            if restored != rc {
-                                delta.insert(key.to_string(), Value::String(restored));
-                                modified = true;
-                            }
+                        let restored = self.reasoning_reh.push(&rc);
+                        if restored != rc {
+                            delta.insert(key.to_string(), Value::String(restored));
+                            modified = true;
                         }
                     }
                 }
@@ -296,13 +295,11 @@ impl SseRehydratorPipe {
             self.emit_flush_delta(out);
         }
 
-        if modified {
-            if let Ok(serialized) = serde_json::to_string(&val) {
-                out.extend_from_slice(b"data: ");
-                out.extend_from_slice(serialized.as_bytes());
-                out.push(b'\n');
-                return;
-            }
+        if modified && let Ok(serialized) = serde_json::to_string(&val) {
+            out.extend_from_slice(b"data: ");
+            out.extend_from_slice(serialized.as_bytes());
+            out.push(b'\n');
+            return;
         }
         out.extend_from_slice(line);
         out.push(b'\n');

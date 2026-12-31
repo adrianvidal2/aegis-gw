@@ -4,8 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aegis_core::{
-    EntityKind, GatewayMode, MtlsPeerIdentity, Priority, SemanticReport, TeamPolicyConfig,
-    UpstreamProvider,
+    EntityKind, GatewayMode, MtlsPeerIdentity, Priority, TeamPolicyConfig, UpstreamProvider,
 };
 use aegis_telemetry::{
     AlertEvent, EventLevel, RedactionSummary, RequestPhase, TraceDiffRecord,
@@ -23,13 +22,14 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use zeroize::Zeroizing;
 
 use crate::GatewayState;
-use crate::completions::{
-    attach_aegis_headers, enforce_team_ingress_policy, extract_engagement_id, json_error,
-    parse_mode_header, policy_blocked_error, resolve_identity_fast, resolve_session_id,
-    scope_session_with_engagement, truncate_preview,
-};
 use crate::dlp_guard::{inspect_inline_attachments, is_session_tainted, session_known_values};
 use crate::output_guard::apply_output_guard;
+use crate::pipeline::{
+    attach_aegis_headers, enforce_team_ingress_policy, extract_engagement_id, json_error,
+    parse_mode_header, policy_blocked_error, record_blocked_ingress, resolve_identity_fast,
+    resolve_session_id, scan_and_optionally_anonymize, scope_session_with_engagement,
+    truncate_preview,
+};
 use crate::scheduler::SchedulerError;
 use crate::sse_rehydrate::MAX_SSE_LINE_BYTES;
 
@@ -131,8 +131,9 @@ pub(crate) async fn handle_openai_responses_with_override(
         inspect_inline_attachments(&state, &session_id, &payload, team_policy.as_ref()).await
     {
         let req_id = state.telemetry.next_request_id();
-        record_blocked_response(
+        record_blocked_ingress(
             &state,
+            "responses",
             req_id,
             &identity,
             &model,
@@ -173,8 +174,9 @@ pub(crate) async fn handle_openai_responses_with_override(
                 && tp.is_tool_denied(name)
             {
                 let req_id = state.telemetry.next_request_id();
-                record_blocked_response(
+                record_blocked_ingress(
                     &state,
+                    "responses",
                     req_id,
                     &identity,
                     &model,
@@ -211,8 +213,9 @@ pub(crate) async fn handle_openai_responses_with_override(
                         "responses tool '{name}' description flagged as tool poisoning ({:.2})",
                         cached.tool_poisoning_score
                     );
-                    record_blocked_response(
+                    record_blocked_ingress(
                         &state,
+                        "responses",
                         req_id,
                         &identity,
                         &model,
@@ -263,8 +266,9 @@ pub(crate) async fn handle_openai_responses_with_override(
         }
         Err((rule, reason, decision)) => {
             let req_id = state.telemetry.next_request_id();
-            record_blocked_response(
+            record_blocked_ingress(
                 &state,
+                "responses",
                 req_id,
                 &identity,
                 &model,
@@ -773,8 +777,7 @@ async fn inspect_and_anonymize_responses_payload(
         .get("instructions")
         .and_then(Value::as_str)
         .map(ToString::to_string)
-    {
-        if let Some(new_str) = scan_and_optionally_anonymize(
+        && let Some(new_str) = scan_and_optionally_anonymize(
             state,
             session_id,
             "system",
@@ -789,10 +792,9 @@ async fn inspect_and_anonymize_responses_payload(
             vault_us,
         )
         .await?
-        {
-            payload["instructions"] = Value::String(new_str);
-            modified = true;
-        }
+    {
+        payload["instructions"] = Value::String(new_str);
+        modified = true;
     }
 
     // 2. `input` can be either a plain String or an array of structured items
@@ -885,8 +887,7 @@ async fn inspect_and_anonymize_responses_payload(
                         .get("arguments")
                         .and_then(Value::as_str)
                         .map(ToString::to_string)
-                    {
-                        if let Some(new_str) = scan_and_optionally_anonymize(
+                        && let Some(new_str) = scan_and_optionally_anonymize(
                             state,
                             session_id,
                             "assistant",
@@ -901,10 +902,9 @@ async fn inspect_and_anonymize_responses_payload(
                             vault_us,
                         )
                         .await?
-                        {
-                            item["arguments"] = Value::String(new_str);
-                            modified = true;
-                        }
+                    {
+                        item["arguments"] = Value::String(new_str);
+                        modified = true;
                     }
                 }
                 _ => {
@@ -980,122 +980,6 @@ async fn inspect_and_anonymize_responses_payload(
     }
 
     Ok(modified)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn scan_and_optionally_anonymize(
-    state: &GatewayState,
-    session_id: &str,
-    role: &str,
-    source_name: Option<&str>,
-    user_goal: Option<&str>,
-    team_policy: Option<&TeamPolicyConfig>,
-    text: &str,
-    do_anonymize: bool,
-    redaction_summaries: &mut Vec<RedactionSummary>,
-    detected_kinds: &mut Vec<EntityKind>,
-    tier0_us: &mut u64,
-    vault_us: &mut u64,
-) -> Result<Option<String>, (String, String, String)> {
-    let tier0 = state.current_tier0();
-    let fail_closed = state.config.semantic.fail_closed_on_error;
-    let is_tool_role =
-        role.eq_ignore_ascii_case("tool") || role.eq_ignore_ascii_case("tool_result");
-    let (cached, hit, t0_us, _t1_us) = if is_tool_role {
-        state
-            .span_cache
-            .analyze_pairwise_cached(&tier0, state.semantic.as_ref(), user_goal, text, fail_closed)
-            .await
-    } else {
-        state
-            .span_cache
-            .analyze_cached(&tier0, state.semantic.as_ref(), text, fail_closed)
-            .await
-    }
-    .map_err(|e| {
-        (
-            "tier1:fail_closed_error".to_string(),
-            format!("Tier-1 semantic inference failed (fail-closed): {e}"),
-            "deny".to_string(),
-        )
-    })?;
-    *tier0_us += t0_us;
-    state.telemetry.record_cache_lookup(hit);
-
-    let spans = cached.spans.as_ref();
-    let kinds: Vec<EntityKind> = spans.iter().map(|s| s.kind).collect();
-    for k in &kinds {
-        if !detected_kinds.contains(k) {
-            detected_kinds.push(*k);
-        }
-    }
-
-    let sem_report = SemanticReport {
-        spans: Vec::new(),
-        injection_score: cached.injection_score,
-        tool_poisoning_score: cached.tool_poisoning_score,
-        inference_us: 0,
-    };
-    let sem_ref = if state.semantic.is_active()
-        || cached.injection_score > 0.0
-        || cached.tool_poisoning_score > 0.0
-    {
-        Some(&sem_report)
-    } else {
-        None
-    };
-    let verdict = state.policy.evaluate_ingress_with_team(
-        session_id,
-        role,
-        source_name,
-        text,
-        &kinds,
-        sem_ref,
-        team_policy,
-    );
-    if verdict.decision.is_blocking() {
-        return Err((
-            verdict.decision.rule().unwrap_or("policy").to_string(),
-            verdict
-                .decision
-                .reason()
-                .unwrap_or("blocked by policy")
-                .to_string(),
-            verdict.decision.label().to_string(),
-        ));
-    }
-
-    if !do_anonymize || spans.is_empty() {
-        return Ok(None);
-    }
-
-    let tv = Instant::now();
-    let (anon, records) = state
-        .vault
-        .anonymize_text(session_id, text, spans)
-        .map_err(|e| {
-            (
-                "vault:error".to_string(),
-                format!("vault anonymization failed: {e}"),
-                "deny".to_string(),
-            )
-        })?;
-    *vault_us += tv.elapsed().as_micros() as u64;
-
-    for r in records {
-        redaction_summaries.push(RedactionSummary {
-            kind: format!("{:?}", r.kind),
-            placeholder: r.placeholder,
-            source: r.source,
-            original_len: r.original_len,
-        });
-    }
-
-    if anon != text {
-        Ok(Some(anon))
-    } else {
-        Ok(None)
-    }
 }
 
 fn rehydrate_and_guard_responses_json(
@@ -1292,54 +1176,6 @@ fn extract_responses_preview(payload: &Value) -> String {
         }
     }
     truncate_preview(parts.join("\n"), 16 * 1024)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn record_blocked_response(
-    state: &GatewayState,
-    req_id: u64,
-    identity: &aegis_core::ClientIdentity,
-    model: &str,
-    priority: Priority,
-    mode: GatewayMode,
-    stream: bool,
-    ingress_start: Instant,
-    rule: &str,
-    reason: &str,
-) {
-    state.telemetry.record_policy_block(rule.contains("trifecta"));
-    state.telemetry.push_event(
-        EventLevel::Policy,
-        Some(req_id),
-        format!("#{req_id} BLOCKED responses ingress [{rule}]: {reason}"),
-    );
-    state.telemetry.start_request(
-        req_id,
-        identity,
-        model.to_string(),
-        "policy-guard".to_string(),
-        mode,
-        priority,
-        stream,
-        ingress_start.elapsed().as_micros() as u64,
-        0,
-        0,
-        0,
-    );
-    state.telemetry.finish_request(
-        req_id,
-        StatusCode::FORBIDDEN.as_u16(),
-        RequestPhase::Rejected,
-        0,
-        0,
-        0,
-        0,
-        None,
-        ingress_start.elapsed().as_millis() as u64,
-        None,
-        None,
-        Some(format!("{rule}: {reason}")),
-    );
 }
 
 const MAX_RESPONSES_CAPTURE_BYTES: usize = 32 * 1024;

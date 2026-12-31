@@ -314,12 +314,12 @@ impl OidcVerifier {
             }
         }
 
-        if let Ok(mut c) = self.cache.write() {
-            if !keys.is_empty() || fallback.is_some() {
-                c.keys = keys;
-                c.fallback_key = fallback;
-                c.fetched_at = Some(Instant::now());
-            }
+        if let Ok(mut c) = self.cache.write()
+            && (!keys.is_empty() || fallback.is_some())
+        {
+            c.keys = keys;
+            c.fallback_key = fallback;
+            c.fetched_at = Some(Instant::now());
         }
         Ok(())
     }

@@ -885,14 +885,14 @@ async fn c5_chaos_hitl_queue_saturation_and_fail_closed_timeout() {
             .json()
             .await
             .unwrap();
-        if let Some(arr) = list.get("pending").and_then(Value::as_array) {
-            if arr.len() == 20 {
-                pending_ids = arr
-                    .iter()
-                    .filter_map(|x| x.get("id").and_then(Value::as_str).map(ToString::to_string))
-                    .collect();
-                break;
-            }
+        if let Some(arr) = list.get("pending").and_then(Value::as_array)
+            && arr.len() == 20
+        {
+            pending_ids = arr
+                .iter()
+                .filter_map(|x| x.get("id").and_then(Value::as_str).map(ToString::to_string))
+                .collect();
+            break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -971,7 +971,7 @@ async fn c6_chaos_hostile_upstream_tcp_drop_and_502_releases_scheduler_slots() {
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let _ = sock.read(&mut buf).await;
-                if seq % 2 == 0 {
+                if seq.is_multiple_of(2) {
                     // Send valid SSE headers + partial placeholder then abruptly RST/EOF!
                     let partial = concat!(
                         "HTTP/1.1 200 OK\r\n",

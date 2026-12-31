@@ -57,14 +57,12 @@ pub fn format_cef_syslog(rec: &AuditRecord) -> String {
     let esc = |s: &str| {
         s.replace('\\', "\\\\")
             .replace('|', "\\|")
-            .replace('\n', " ")
-            .replace('\r', " ")
+            .replace(['\n', '\r'], " ")
     };
     let esc_ext = |s: &str| {
         s.replace('\\', "\\\\")
             .replace('=', "\\=")
-            .replace('\n', " ")
-            .replace('\r', " ")
+            .replace(['\n', '\r'], " ")
     };
 
     let ts = rec.timestamp.to_rfc3339();
@@ -140,10 +138,10 @@ pub fn spawn_siem_dispatcher(cfg: SiemConfig) -> Option<mpsc::Sender<AuditRecord
                         SiemFormat::Cef => format_cef_syslog(&rec),
                         SiemFormat::Json => serde_json::to_string(&rec).unwrap_or_default(),
                     };
-                    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await {
-                        if let Err(err) = sock.send_to(payload.as_bytes(), &cfg.endpoint).await {
-                            tracing::warn!("SIEM UDP delivery failed ({}): {err}", cfg.endpoint);
-                        }
+                    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await
+                        && let Err(err) = sock.send_to(payload.as_bytes(), &cfg.endpoint).await
+                    {
+                        tracing::warn!("SIEM UDP delivery failed ({}): {err}", cfg.endpoint);
                     }
                 }
                 SiemSink::SyslogTcp => {
