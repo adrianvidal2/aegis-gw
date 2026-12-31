@@ -513,4 +513,40 @@ mod tests {
 
         let _ = std::fs::remove_file(&tmp);
     }
+
+    #[test]
+    fn blake3_audit_roundtrips_high_precision_decode_tok_s_without_ulp_drift() {
+        let tmp = std::env::temp_dir().join(format!(
+            "aegis_audit_float_rt_{}.jsonl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+
+        let tricky_floats = [
+            14051.969805127283_f64,
+            15.0 / 0.001067466_f64,
+            126.83333333333333_f64,
+            0.1_f64 + 0.2_f64,
+            99999.99999999999_f64,
+        ];
+        let mut prev = GENESIS_HASH.to_string();
+        {
+            let mut f = File::create(&tmp).unwrap();
+            for (idx, val) in tricky_floats.iter().enumerate() {
+                let seq = (idx + 1) as u64;
+                let mut rec = sample_record(seq, 200);
+                rec.decode_tok_s = Some(*val);
+                prev = seal_audit_record(&mut rec, seq, &prev).unwrap();
+                writeln!(f, "{}", serde_json::to_string(&rec).unwrap()).unwrap();
+            }
+        }
+
+        let report = verify_audit_file(&tmp).unwrap();
+        assert!(
+            report.valid,
+            "float roundtrip must never break BLAKE3 audit verification: {report:?}"
+        );
+        assert_eq!(report.verified_chained_records, tricky_floats.len());
+        let _ = std::fs::remove_file(&tmp);
+    }
 }

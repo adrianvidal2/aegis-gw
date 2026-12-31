@@ -24,6 +24,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Updated and recompiled both 9-page IEEE papers (`paper/aegis_gw_ieee.pdf` & `paper/aegis_gw_ieee_es.pdf`) with Multi-Turn Crescendo/Split-Payload, MCP Anti-Prerequisite-Chaining & Per-Argument Policies, Multimodal Vision DLP Layer A+B, `aegis-gw redteam` (SARIF 2.1.0), and **`GuardRL` GRPO Co-Evolution + `Aegis-Encoder v6.4`** results (13 blind external benchmarks + GuardRL R1/R2 adaptive trials).
 - Expanded `docs/INTEGRATIONS.md` with copy-paste recipes for **LangGraph/LangChain/CrewAI**, **Vision DLP Layer-B Sidecar/Tesseract OCR**, **GitHub Actions SARIF Gate**, and **Cosign/SLSA verification**.
 
+### Fixed
+- Enabled `serde_json` `float_roundtrip` across the workspace so high-precision `decode_tok_s` `f64` values round-trip bit-exactly during offline BLAKE3 hash-chain verification (`aegis-gw verify-audit` and `compliance-report`), eliminating 1-ULP false tampering positives.
+
 ## [1.1.0] — 2026-12-31
 
 ### Added — Built-in Offensive Red-Team CLI (`aegis-gw redteam` & `redteam-oracle`)
