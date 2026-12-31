@@ -356,8 +356,11 @@ Ninguna fase empieza hasta que la anterior supera su criterio verificable:
 
 ---
 
-## 10. Decisiones de Arquitectura Consolidadas (`v1.0.0-rc.1`)
+## 10. Decisiones de Arquitectura Consolidadas (`v1.0.0` → `v1.2.1`)
 
-1. **Secuencia ejecutada:** Fases 1–2 (`aegis-policy` + `aegis-mcp` + Control Plane) seguidas del entrenamiento y destilación de `aegis-tier1` (`Aegis-Encoder-v6.2-distilled`, 140M Selective-INT8 en CPU, 0,0 MiB VRAM), endurecimiento empresarial (Fase 5) y suite multiprovedor + DLP + estrés + RL/Pairwise (Fase 6).
-2. **Backbone seleccionado para `aegis-tier1`:** `mmBERT-base` (307M) como Teacher multi-tarea destilado a **`mmBERT-small` (140M)** Selective-INT8 (`171,94 MiB`, `13,20 ms` p50 CPU).
-3. **Documento vivo:** Esta especificación se mantiene en `docs/DESIGN_V2.md` junto a los reportes reproducibles en `docs/` y los papers IEEE en `paper/`.
+1. **Secuencia ejecutada:** Fases 1–2 (`aegis-policy` + `aegis-mcp` + Control Plane) seguidas del entrenamiento y destilación de `aegis-tier1`, endurecimiento empresarial (Fase 5), suite multiprovedor + Document/Vision DLP + estrés + Pairwise Task-Drift (Fase 6), endurecimiento adversario co-evolutivo **`GuardRL` GRPO** (`Aegis-Encoder-v6.4`, `v1.1.0`), OCR CPU Capa B + supply-chain multi-arch Cosign/SLSA/SBOM (`v1.2.0`), y limpieza modular de deuda técnica (`v1.2.1`).
+2. **Backbone seleccionado para `aegis-tier1`:** `mmBERT-base` (307M) como Teacher multi-tarea destilado a **`mmBERT-small` (140M)** Selective-INT8 y endurecido con `GuardRL` (`Aegis-Encoder-v6.4-distilled`, `171,94 MiB`, `14,4 ms` p50 CPU, `0,0 MiB VRAM`).
+3. **Mantenibilidad y mapa de código actual (`v1.2.1`):**
+   - `aegis-proxy` unifica la entrada de los 6 endpoints del Data Plane en `pipeline.rs`, separa `lib.rs` (router), `state.rs` (hot-reload), `admin_api.rs` (RBAC + `/_admin/*`) y `server.rs` (TLS/mTLS + drenado), y sirve la Consola Web air-gapped desde `ui/{index.html,styles.css,app.js}`.
+   - `aegis-core/src/config/` separa `{mod,security,server}.rs`, `aegis-dlp` desacopla `ocr.rs` de `vision.rs`, y `aegis-cli` desacopla `bench.rs` de `main.rs`.
+   - Consulta el mapa completo en [`CONTRIBUTING.md`](../CONTRIBUTING.md) y la referencia operativa en [`docs/CONFIGURATION.md`](CONFIGURATION.md).

@@ -9,21 +9,21 @@
 [![Hugging Face Model](https://img.shields.io/badge/🤗%20Hugging%20Face-aegis--encoder--v6.4-ffd21e)](https://huggingface.co/brigogz/aegis-encoder-v6.4)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-[English](README.md) · **Español** · [Paper IEEE (EN)](paper/aegis_gw_ieee.pdf) · [Paper IEEE (ES)](paper/aegis_gw_ieee_es.pdf) · [Integraciones B2B](docs/INTEGRATIONS.md) · [Diseño](docs/DESIGN_V2.md)
+[English](README.md) · **Español** · [Configuración](docs/CONFIGURATION.md) · [Integraciones B2B](docs/INTEGRATIONS.md) · [Contribuir](CONTRIBUTING.md) · [Paper IEEE (EN)](paper/aegis_gw_ieee.pdf) · [Paper IEEE (ES)](paper/aegis_gw_ieee_es.pdf) · [Diseño](docs/DESIGN_V2.md)
 
 </div>
 
 ---
 
-Escrito en **Rust puro** (`41.038 LoC` en 12 crates · **100+ tests** · binarios `linux-x86_64`, `linux-arm64` y `darwin-arm64` · imagen Docker Distroless multi-arch de **63 MiB** firmada con **Sigstore Cosign + SLSA + SBOM SPDX**, cero OpenSSL).
+Escrito en **Rust puro** (`~33k LoC` de producción en 12 crates · **115 tests** · cero `unsafe` · binarios `linux-x86_64`, `linux-arm64` y `darwin-arm64` · imagen Docker Distroless multi-arch de **63 MiB** firmada con **Sigstore Cosign + SLSA + SBOM SPDX**, cero OpenSSL).
 
-Diseñado para proteger despliegues corporativos de LLMs y agentes **MCP** (OpenAI Chat & `/v1/responses`, **Azure OpenAI**, **Google Gemini / Vertex AI**, Anthropic `/v1/messages` y motores locales soberanos como **Basalt** sobre NVIDIA Blackwell `sm_120`) consumiendo **`0,0 MiB de VRAM`**, **`< 1 ms` de overhead con caché BLAKE3** y **`12,85 ms p50`** en inferencia neuronal **Selective-INT8** con **Pairwise Task-Drift** en CPU.
+Diseñado para proteger despliegues corporativos de LLMs y agentes **MCP** (OpenAI Chat & `/v1/responses`, **Azure OpenAI**, **Google Gemini / Vertex AI**, Anthropic `/v1/messages` y motores locales soberanos como **Basalt** sobre NVIDIA Blackwell `sm_120`) consumiendo **`0,0 MiB de VRAM`**, **`< 1 ms` de overhead con caché BLAKE3** y **`14,4 ms p50`** en inferencia neuronal **Selective-INT8** (`Aegis-Encoder v6.4`) con **Pairwise Task-Drift** en CPU.
 
 > Reporte de Estrés 6.1: [docs/STRESS_REPORT_V6_1.md](docs/STRESS_REPORT_V6_1.md) · Auditoría externa (`v6.4`): [docs/EXTERNAL_BENCHMARK_V6_4.json](docs/EXTERNAL_BENCHMARK_V6_4.json) · Red-Team GuardRL: [docs/REDTEAM_GUARDRL_R1_VS_V64.md](docs/REDTEAM_GUARDRL_R1_VS_V64.md) · Seguridad: [SECURITY.md](SECURITY.md) · Cambios: [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
-## Recorrido en Vivo (`v1.2.0` · `Aegis-Encoder v6.4` · `0,0 MiB VRAM`)
+## Recorrido en Vivo (`v1.2.1` · `Aegis-Encoder v6.4` · `0,0 MiB VRAM`)
 
 <p align="center">
   <img src="docs/assets/aegis-v1-demo.gif" alt="Recorrido interactivo Consola Web Aegis-GW" width="100%" />

@@ -10,13 +10,13 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![VRAM](https://img.shields.io/badge/GPU%20VRAM-0.0%20MiB-10b981.svg)](#tier-1-model--blind-external-benchmarks)
 
-**English** · [Español](README.es.md) · [IEEE Paper (EN)](paper/aegis_gw_ieee.pdf) · [IEEE Paper (ES)](paper/aegis_gw_ieee_es.pdf) · [B2B Integrations](docs/INTEGRATIONS.md) · [Design Doc](docs/DESIGN_V2.md)
+**English** · [Español](README.es.md) · [Configuration](docs/CONFIGURATION.md) · [B2B Integrations](docs/INTEGRATIONS.md) · [Contributing](CONTRIBUTING.md) · [IEEE Paper (EN)](paper/aegis_gw_ieee.pdf) · [IEEE Paper (ES)](paper/aegis_gw_ieee_es.pdf) · [Design Doc](docs/DESIGN_V2.md)
 
 </div>
 
 ---
 
-**`aegis-gw`** is a high-performance security and privacy gateway written in **pure Rust** (`41,038 LoC`, 12 crates, **100+ tests**, multi-arch `amd64`/`arm64` **63 MiB** Distroless non-root container signed keyless with **Sigstore Cosign + SLSA + SPDX SBOM**, zero OpenSSL) that sits between enterprise users/agents and any LLM or MCP server.
+**`aegis-gw`** is a high-performance security and privacy gateway written in **pure Rust** (`~33k LoC` production, 12 crates, **115 tests**, zero `unsafe`, multi-arch `amd64`/`arm64` **63 MiB** Distroless non-root container signed keyless with **Sigstore Cosign + SLSA + SPDX SBOM**, zero OpenSSL) that sits between enterprise users/agents and any LLM or MCP server.
 
 It anonymizes PII & secrets reversibly before prompts leave your perimeter, blocks prompt injection & MCP tool poisoning with a **140M local ONNX model hardened via `GuardRL` GRPO co-evolution running strictly on CPU (`0.0 MiB GPU VRAM`, `14.4 ms` p50)**, enforces deterministic Information Flow Control (**Lethal Trifecta Breaker**), inspects uploaded documents & images in pure Rust, audits your own deployment with **`aegis-gw redteam` (SARIF 2.1.0)**, and seals every decision in a **BLAKE3 hash-chained audit ledger**.
 
@@ -28,7 +28,7 @@ It anonymizes PII & secrets reversibly before prompts leave your perimeter, bloc
 
 ---
 
-## Interactive Walkthrough (`v1.2.0` · `Aegis-Encoder v6.4` · `0.0 MiB VRAM`)
+## Interactive Walkthrough (`v1.2.1` · `Aegis-Encoder v6.4` · `0.0 MiB VRAM`)
 
 <p align="center">
   <img src="docs/assets/aegis-v1-demo.gif" alt="Aegis-GW Interactive Web Console Walkthrough" width="100%" />
@@ -218,7 +218,10 @@ Measured in `--release` with **`Aegis-Encoder-v6.4-distilled`** (`307M → 140M`
 ## Research Papers, Security & License
 
 - **IEEE Conference Paper (9 pages, updated for `GuardRL` + `v6.4`):** [English PDF](paper/aegis_gw_ieee.pdf) · [Spanish PDF](paper/aegis_gw_ieee_es.pdf)
-- **Security Policy & Production Invariants:** [SECURITY.md](SECURITY.md)
+- **Configuration & Operations Reference:** [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
+- **B2B Integration Recipes:** [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)
+- **Contributing & Architecture Map:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Security Policy & Supply-Chain Verification:** [SECURITY.md](SECURITY.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **License:** [Apache-2.0](LICENSE)
 
@@ -227,7 +230,7 @@ Measured in `--release` with **`Aegis-Encoder-v6.4-distilled`** (`307M → 140M`
   author  = {Vidal Lorenzo, Adri{\'a}n},
   title   = {Aegis-GW: A Sovereign Zero-VRAM AI Control Plane, Reversible Anonymizer, and Cognitive MCP Firewall},
   year    = {2026},
-  version = {1.2.0},
+  version = {1.2.1},
   url     = {https://github.com/adrianvidal2/aegis-gw}
 }
 ```
