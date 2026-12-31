@@ -278,7 +278,7 @@ pub async fn run_init(opts: InitOptions) -> Result<()> {
     let want_semantic = !preset_choice.eq_ignore_ascii_case("none");
     let resolved_model_dir = if want_semantic {
         let preset_meta = find_preset(&preset_choice).with_context(|| {
-            format!("unknown model preset '{preset_choice}' (use v6.3, v6.2, or none)")
+            format!("unknown model preset '{preset_choice}' (use v6.4, v6.3, v6.2, or none)")
         })?;
         let target_dir = opts
             .model_dir
@@ -291,7 +291,7 @@ pub async fn run_init(opts: InitOptions) -> Result<()> {
     } else {
         opts.model_dir
             .clone()
-            .unwrap_or_else(|| PathBuf::from("models/aegis-encoder-v6.3"))
+            .unwrap_or_else(|| PathBuf::from("models/aegis-encoder-v6.4"))
     };
 
     let toml_body = render_init_config(
@@ -388,9 +388,9 @@ mod tests {
             run_init(InitOptions {
                 provider: Some(*provider),
                 upstream_url: None,
-                preset: "v6.3".to_string(),
+                preset: "v6.4".to_string(),
                 config_path: cfg_path.clone(),
-                model_dir: Some(PathBuf::from("models/aegis-encoder-v6.3")),
+                model_dir: Some(PathBuf::from("models/aegis-encoder-v6.4")),
                 non_interactive: true,
                 force: false,
                 skip_download: true,

@@ -19,7 +19,25 @@ pub struct ModelPreset {
     pub artifacts: &'static [ModelArtifact],
 }
 
-pub const DEFAULT_MODEL_PRESET: &str = "v6.3";
+pub const DEFAULT_MODEL_PRESET: &str = "v6.4";
+
+const V6_4_ARTIFACTS: &[ModelArtifact] = &[
+    ModelArtifact {
+        filename: "aegis-encoder-v1-int8.onnx",
+        url: "https://huggingface.co/brigogz/aegis-encoder-v6.4/resolve/main/aegis-encoder-v1-int8.onnx",
+        sha256: "c4e2be2accd78a986dffa391732b53d9e888940cd1f5a8e34682834693908da4",
+    },
+    ModelArtifact {
+        filename: "tokenizer.json",
+        url: "https://huggingface.co/brigogz/aegis-encoder-v6.4/resolve/main/tokenizer.json",
+        sha256: "609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f",
+    },
+    ModelArtifact {
+        filename: "aegis_model_meta.json",
+        url: "https://huggingface.co/brigogz/aegis-encoder-v6.4/resolve/main/aegis_model_meta.json",
+        sha256: "77022ff4e62c95abfc6cc9a7ef533f166e63fda1ddb91ca0c4db767745d707b3",
+    },
+];
 
 const V6_3_ARTIFACTS: &[ModelArtifact] = &[
     ModelArtifact {
@@ -59,10 +77,17 @@ const V6_2_ARTIFACTS: &[ModelArtifact] = &[
 
 pub const MODEL_PRESETS: &[ModelPreset] = &[
     ModelPreset {
+        id: "v6.4",
+        hf_repo: "brigogz/aegis-encoder-v6.4",
+        default_dir: "models/aegis-encoder-v6.4",
+        summary: "Recommended — GuardRL GRPO co-evolutionary 140M Selective-INT8 (172 MiB, 0.0 MiB VRAM, 99.3% InjecAgent DS, 95.7% MCPTox, 0% R1 Holdout ASR)",
+        artifacts: V6_4_ARTIFACTS,
+    },
+    ModelPreset {
         id: "v6.3",
         hf_repo: "brigogz/aegis-encoder-v6.3",
         default_dir: "models/aegis-encoder-v6.3",
-        summary: "Recommended — 140M mmBERT-small Selective-INT8 (172 MiB, 0.0 MiB VRAM, Pairwise XPIA + ES/EN NER + MCP)",
+        summary: "Previous stable — 140M mmBERT-small Selective-INT8 (172 MiB, 0.0 MiB VRAM, ultra-low 3.54% NotInject_three FPR)",
         artifacts: V6_3_ARTIFACTS,
     },
     ModelPreset {
@@ -77,7 +102,8 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
 pub fn find_preset(id: &str) -> Option<&'static ModelPreset> {
     let norm = id.trim().to_ascii_lowercase();
     match norm.as_str() {
-        "latest" | "default" | "v6.3" | "6.3" => MODEL_PRESETS.iter().find(|p| p.id == "v6.3"),
+        "latest" | "default" | "v6.4" | "6.4" => MODEL_PRESETS.iter().find(|p| p.id == "v6.4"),
+        "v6.3" | "6.3" => MODEL_PRESETS.iter().find(|p| p.id == "v6.3"),
         "v6.2" | "6.2" => MODEL_PRESETS.iter().find(|p| p.id == "v6.2"),
         _ => None,
     }
@@ -101,8 +127,8 @@ pub fn print_model_presets() {
         println!();
     }
     println!("Usage:");
-    println!("  aegis-gw model pull --preset v6.3");
-    println!("  aegis-gw model verify --dir models/aegis-encoder-v6.3");
+    println!("  aegis-gw model pull --preset v6.4");
+    println!("  aegis-gw model verify --dir models/aegis-encoder-v6.4");
 }
 
 pub fn sha256_file_hex(path: &Path) -> Result<String> {
@@ -320,7 +346,9 @@ mod tests {
                 assert!(art.sha256.chars().all(|c| c.is_ascii_hexdigit()));
             }
         }
-        assert_eq!(find_preset("latest").unwrap().id, "v6.3");
+        assert_eq!(find_preset("latest").unwrap().id, "v6.4");
+        assert_eq!(find_preset("6.4").unwrap().id, "v6.4");
+        assert_eq!(find_preset("v6.3").unwrap().id, "v6.3");
         assert_eq!(find_preset("6.3").unwrap().id, "v6.3");
         assert_eq!(find_preset("v6.2").unwrap().id, "v6.2");
         assert!(find_preset("v9.9").is_none());

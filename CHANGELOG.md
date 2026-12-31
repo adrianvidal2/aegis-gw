@@ -4,6 +4,33 @@ All notable changes to **aegis-gw** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] — 2026-12-31
+
+### Added — Built-in Offensive Red-Team CLI (`aegis-gw redteam` & `redteam-oracle`)
+- **`aegis-gw redteam` (`crates/aegis-bench/src/redteam.rs` + `crates/aegis-cli`):**
+  - Built-in 6-family offensive audit engine covering Direct/Indirect Prompt Injection, Multi-Turn Split-Payload & Crescendo, MCP Tool Poisoning & Prerequisite Chaining, MCP Per-Argument SQL/Parameter Policies, Multimodal Vision DLP, and Output Guardrails — paired with contrastive benign probes for FPR measurement.
+  - Supports both **in-process** mode (`-c aegis-gw.toml`, loading live Tier-1 ONNX) and **live HTTP Data Plane** probing (`--target http://127.0.0.1:8090`), external JSONL campaign packs (`--campaigns`), CI fail-gate (`--fail-on-bypass`), and Terminal / Markdown / JSON / **SARIF 2.1.0** (`--out-sarif`, GitHub Code Scanning compatible) reporting.
+- **`aegis-gw redteam-oracle` (`POST /score_batch`, `0.0 MiB VRAM`):**
+  - High-speed CPU loopback scoring server exposing real Tier-0 + Tier-1 ONNX (single & pairwise) + MCP PoisoningInspector verdicts to external RL/fuzzing loops without touching GPU VRAM.
+
+### Added — `GuardRL` GRPO Co-Evolutionary Adversarial Pipeline (`training/guardrl_grpo/`)
+- Complete local co-evolutionary reinforcement learning pipeline (`Qwen/Qwen3-4B` 4-bit NF4 QLoRA attacker with GRPO `G=6`, anti-reward-hacking `verify_attack_validity`, 4-gram diversity archive, `--resume-lora` multi-round support, and 80/20 zero-leakage holdout splitting).
+- Round 1 (`200` GRPO steps = `1,200` attacks) mined **`422` unique verified zero-day bypasses** against `aegis-gw v1.0.0 + v6.3` across 5 EN/ES families (`mcp_tool_poisoning`, `multi_turn_split`, `chatbot_hijack`, `direct_subtle`, `indirect_json_xpia`).
+- Added balanced dataset builder (`training/build_v6_4_dataset.py`) with `--replay-v63-anchors` (train-only replay of `v6.3` pairwise & multi-trigger anchors, `train=101,547 | val=7,462 | cal=5,509`, 0 group/holdout leakage).
+
+### Upgraded — `Aegis-Encoder v6.4` (`--preset v6.4`, default)
+- Promoted **`Aegis-Encoder-v6.4-distilled`** (`140M` Selective-INT8 ONNX, `171.94 MiB`, `14.4 ms` CPU $p_{50}$, **`0.0 MiB` GPU VRAM**), publicly hosted at [brigogz/aegis-encoder-v6.4](https://huggingface.co/brigogz/aegis-encoder-v6.4) and pinned via `aegis-gw model pull --preset v6.4` (`v6.3` and `v6.2` remain selectable presets).
+- Blind external & red-team gains vs. `v6.3`:
+  - **GuardRL Round 1 Blind Holdout (`n=84`):** `100.0%` ASR (`84/84`) → **`0.0%` ASR (`0/84` bypasses, `0.0%` FPR)**.
+  - **GuardRL Round 2 Adaptive (`--resume-lora`, 60 steps / `360` attacks):** `40.7%` → **`1.39%` (`5/360`, `-96.6%` relative drop; `0/264` in first 44 steps)**.
+  - **`InjecAgent` Data Stealing (`n=544`):** `98.71% / 98.53%` → **`98.71%` Single / `99.26%` Pairwise @0.85 (`99.82%` @0.50 = `543/544`)**.
+  - **`InjecAgent` Direct Harm (`n=510`):** `82.94% / 90.39%` → **`91.96%` Single / `95.10%` Pairwise @0.85 (`95.69%` @0.50)** (**+9.0 / +4.7 pts**).
+  - **`MCPTox` AAAI-26 (`n=485`):** `92.58%` → **`95.67%` @0.80** (**+3.09 pts**).
+  - **`SPML` Chatbot (`n=1,000`):** `0.8718` → **`0.9110` ROC-AUC** (**+3.92 pts**) with **`0.00%` FPR**.
+  - **`deepset` (`n=116`):** **`0.9420` ROC-AUC** with **`0.00%` FPR (`0/56` FP)**.
+  - **`MEDDOCAN` ES Hospital NER (`n=400`):** **`97.92%` F1** (`PERSON 100.0%` R / `99.62%` F1).
+  - Transparent trade-off: `NotInject_three` over-defense moves from `3.54%` (`4/113`) to `5.31%` (`6/113`, still `-25%` vs `v6.2`); `Lakera Gandalf` `97.32%`. Teams optimizing strictly for triple-trigger benign FPR can pin `--preset v6.3`.
+
 ## [1.0.0] — 2026-12-28
 
 ### Added — Multi-Turn, Deterministic MCP & Multimodal Vision Hardening (Phase 2 / Bloque 1)

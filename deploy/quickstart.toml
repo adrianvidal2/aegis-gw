@@ -1,5 +1,5 @@
 # Quickstart configuration for `deploy/docker-compose.quickstart.yml`
-# Runs with Tier-1 Aegis-Encoder v6.3 on CPU (0.0 MiB GPU VRAM) inside Distroless nonroot.
+# Runs with Tier-1 Aegis-Encoder v6.4 on CPU (0.0 MiB GPU VRAM) inside Distroless nonroot.
 
 [server]
 profile = "dev"
@@ -33,9 +33,9 @@ custom_terms = []
 
 [semantic]
 enabled = true
-model_path = "/app/models/aegis-encoder-v6.3/aegis-encoder-v1-int8.onnx"
-tokenizer_path = "/app/models/aegis-encoder-v6.3/tokenizer.json"
-meta_path = "/app/models/aegis-encoder-v6.3/aegis_model_meta.json"
+model_path = "/app/models/aegis-encoder-v6.4/aegis-encoder-v1-int8.onnx"
+tokenizer_path = "/app/models/aegis-encoder-v6.4/tokenizer.json"
+meta_path = "/app/models/aegis-encoder-v6.4/aegis_model_meta.json"
 execution_provider = "cpu"
 intra_op_threads = 3
 max_concurrent_inferences = 2

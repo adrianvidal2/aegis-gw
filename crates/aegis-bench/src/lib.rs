@@ -1,3 +1,4 @@
+pub mod redteam;
 pub mod stress;
 pub mod suite_mcp;
 pub mod suite_neural;
@@ -11,6 +12,13 @@ use aegis_tier1::OnnxSemanticDetector;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+
+pub use redteam::{
+    RedTeamCase, RedTeamCaseKind, RedTeamCaseResult, RedTeamEvaluator, RedTeamFamilySummary,
+    RedTeamReport, default_redteam_cases, load_redteam_campaigns_jsonl, render_redteam_markdown,
+    render_redteam_sarif, render_redteam_terminal, run_redteam_http_target,
+    run_redteam_oracle_server, run_redteam_suite,
+};
 
 pub use stress::{
     StressOptions, StressProfile, StressReport, render_stress_markdown, run_stress_suite,

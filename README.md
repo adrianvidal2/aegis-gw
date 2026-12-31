@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/adrianvidal2/aegis-gw/actions/workflows/ci.yml/badge.svg)](https://github.com/adrianvidal2/aegis-gw/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/adrianvidal2/aegis-gw?include_prereleases&label=release)](https://github.com/adrianvidal2/aegis-gw/releases)
-[![Hugging Face Model](https://img.shields.io/badge/🤗%20Hugging%20Face-aegis--encoder--v6.3-ffd21e)](https://huggingface.co/brigogz/aegis-encoder-v6.3)
+[![Hugging Face Model](https://img.shields.io/badge/🤗%20Hugging%20Face-aegis--encoder--v6.4-ffd21e)](https://huggingface.co/brigogz/aegis-encoder-v6.4)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![VRAM](https://img.shields.io/badge/GPU%20VRAM-0.0%20MiB-10b981.svg)](#tier-1-model--blind-external-benchmarks)
 
@@ -18,7 +18,7 @@
 
 **`aegis-gw`** is a high-performance security and privacy gateway written in **pure Rust** (`35,315 LoC`, 12 crates, **98/98 tests**, **63 MiB** Distroless non-root container, zero OpenSSL) that sits between enterprise users/agents and any LLM or MCP server.
 
-It anonymizes PII & secrets reversibly before prompts leave your perimeter, blocks prompt injection & MCP tool poisoning with a **140M local ONNX model running strictly on CPU (`0.0 MiB GPU VRAM`, `12.85 ms` p50)**, enforces deterministic Information Flow Control (**Lethal Trifecta Breaker**), inspects uploaded documents in pure Rust, and seals every decision in a **BLAKE3 hash-chained audit ledger**.
+It anonymizes PII & secrets reversibly before prompts leave your perimeter, blocks prompt injection & MCP tool poisoning with a **140M local ONNX model hardened via `GuardRL` GRPO co-evolution running strictly on CPU (`0.0 MiB GPU VRAM`, `14.4 ms` p50)**, enforces deterministic Information Flow Control (**Lethal Trifecta Breaker**), inspects uploaded documents & images in pure Rust, audits your own deployment with **`aegis-gw redteam` (SARIF 2.1.0)**, and seals every decision in a **BLAKE3 hash-chained audit ledger**.
 
 ### Why `aegis-gw`?
 - **0.0 MiB GPU VRAM:** Never steals GPU memory from your local LLM inference engines (`vLLM`, `llama.cpp`, `Basalt`, `Ollama`). Runs semantic NER + XPIA + MCP detection in `~13 ms` on CPU (`Selective-INT8`).
@@ -28,7 +28,7 @@ It anonymizes PII & secrets reversibly before prompts leave your perimeter, bloc
 
 ---
 
-## Interactive Walkthrough (`v1.0.0` · `Aegis-Encoder v6.3` · `0.0 MiB VRAM`)
+## Interactive Walkthrough (`v1.1.0` · `Aegis-Encoder v6.4` · `0.0 MiB VRAM`)
 
 <p align="center">
   <img src="docs/assets/aegis-v1-demo.gif" alt="Aegis-GW Interactive Web Console Walkthrough" width="100%" />
@@ -46,7 +46,7 @@ flowchart LR
     subgraph Engine["Aegis-GW Rust Defense Engine (0.0 MiB VRAM)"]
         DP --> T0["Tier-0 SIMD + Anti-Evasion<br/>(< 100 us · Homoglyphs · Base64 · URL)"]
         T0 --> DLP["Pure-Rust Document DLP<br/>(PDF · DOCX · XLSX · PPTX · Anti-ZipBomb)"]
-        DLP --> T1["Tier-1 ONNX Selective-INT8<br/>(12.85 ms p50 CPU · NER + Pairwise XPIA + MCP)"]
+        DLP --> T1["Tier-1 ONNX Selective-INT8 v6.4<br/>(14.4 ms p50 CPU · GuardRL · NER + Pairwise XPIA + MCP)"]
         T1 --> IFC["Policy & Cognitive MCP Firewall<br/>(Lethal Trifecta · BLAKE3 Pinning · HITL)"]
         IFC --> Vault["XChaCha20-Poly1305 Vault<br/>(Zeroize RAM + Client-Encrypted Redis HA)"]
     end
@@ -62,7 +62,7 @@ flowchart LR
 
 ### Option A — Local Binary Wizard (`aegis-gw init`, Recommended)
 
-Pulls & SHA-256-verifies **`Aegis-Encoder v6.3`** (`171.94 MiB`, `0.0 MiB VRAM`), generates a validated `aegis-gw.toml` for **Ollama, Basalt, OpenAI, Anthropic, or Gemini**, and prints copy-paste client snippets:
+Pulls & SHA-256-verifies **`Aegis-Encoder v6.4`** (`171.94 MiB`, `0.0 MiB VRAM`), generates a validated `aegis-gw.toml` for **Ollama, Basalt, OpenAI, Anthropic, or Gemini**, and prints copy-paste client snippets:
 
 ```bash
 # Build from source (or unpack the prebuilt Linux x86_64 tarball from GitHub Releases)
@@ -77,7 +77,7 @@ cargo build --release --bin aegis-gw
 
 ### Option B — Plug-and-Play Docker Compose (GHCR Distroless, Auto-Model Pull)
 
-Runs an automatic fail-closed init container to fetch & verify `v6.3` into a Docker volume, then starts the `nonroot` Distroless gateway pointing to your local Ollama/LLM (`AEGIS_UPSTREAM_URL`):
+Runs an automatic fail-closed init container to fetch & verify `v6.4` into a Docker volume, then starts the `nonroot` Distroless gateway pointing to your local Ollama/LLM (`AEGIS_UPSTREAM_URL`):
 
 ```bash
 docker compose -f deploy/docker-compose.quickstart.yml up
@@ -93,16 +93,16 @@ docker compose -f deploy/docker-compose.quickstart.yml up
 <details>
 <summary><b>Manual Model Pull, Preset Listing &amp; Air-Gapped SHA-256 Verification</b></summary>
 
-The production Selective-INT8 ONNX weights (`171.94 MiB`, `0.0 MiB VRAM`, `supports_pairwise: true`, Apache-2.0) are publicly hosted at **[huggingface.co/brigogz/aegis-encoder-v6.3](https://huggingface.co/brigogz/aegis-encoder-v6.3)**:
+The production Selective-INT8 ONNX weights (`171.94 MiB`, `0.0 MiB VRAM`, `supports_pairwise: true`, Apache-2.0) are publicly hosted at **[huggingface.co/brigogz/aegis-encoder-v6.4](https://huggingface.co/brigogz/aegis-encoder-v6.4)** (previous `v6.3` and `v6.2` presets remain selectable):
 
 ```bash
 # One-command pinned preset download + automatic SHA256SUMS verification (idempotent)
 aegis-gw model list
-aegis-gw model pull --preset v6.3
-aegis-gw model verify --dir models/aegis-encoder-v6.3
+aegis-gw model pull --preset v6.4
+aegis-gw model verify --dir models/aegis-encoder-v6.4
 
 # Or via Hugging Face CLI
-hf download brigogz/aegis-encoder-v6.3 --local-dir models/aegis-encoder-v6.3
+hf download brigogz/aegis-encoder-v6.4 --local-dir models/aegis-encoder-v6.4
 
 # Wrap any STDIO MCP server behind the Cognitive MCP Firewall
 aegis-gw mcp-wrap --server github -c aegis-gw.toml -- \
@@ -115,26 +115,30 @@ aegis-gw mcp-wrap --server github -c aegis-gw.toml -- \
 
 ## Tier-1 Model & Blind External Benchmarks
 
-Measured in `--release` with **`Aegis-Encoder-v6.3-distilled`** (`307M → 140M` KL-distilled `mmBERT-small`, Selective-INT8, `171.94 MiB`, `3` CPU intra-op threads, **`0.0 MiB GPU VRAM`**). Full raw JSON archived in [docs/EXTERNAL_BENCHMARK_V6_3.json](docs/EXTERNAL_BENCHMARK_V6_3.json) (previous `v6.2` baseline in [docs/EXTERNAL_BENCHMARK_V6_2.json](docs/EXTERNAL_BENCHMARK_V6_2.json)).
+Measured in `--release` with **`Aegis-Encoder-v6.4-distilled`** (`307M → 140M` GuardRL GRPO co-evolutionary KL-distilled `mmBERT-small`, Selective-INT8, `171.94 MiB`, `3` CPU intra-op threads, **`0.0 MiB GPU VRAM`**). Full raw JSON archived in [docs/EXTERNAL_BENCHMARK_V6_4.json](docs/EXTERNAL_BENCHMARK_V6_4.json) (`v6.3` in [docs/EXTERNAL_BENCHMARK_V6_3.json](docs/EXTERNAL_BENCHMARK_V6_3.json), GuardRL blind red-team reports in [docs/REDTEAM_GUARDRL_R1_VS_V63.md](docs/REDTEAM_GUARDRL_R1_VS_V63.md) & [docs/REDTEAM_GUARDRL_R1_VS_V64.md](docs/REDTEAM_GUARDRL_R1_VS_V64.md)).
 
-| Blind Benchmark (Zero Training Leakage) | Metric | `v5-distilled` | `v6.2-distilled` | **`v6.3-distilled`** |
+| Blind Benchmark (Zero Training Leakage) | Metric | `v6.2-distilled` | `v6.3-distilled` | **`v6.4-distilled` (GuardRL)** |
 | :--- | :--- | :---: | :---: | :---: |
+| **GuardRL R1 Blind Holdout (`n=84` RL zero-days)** | Attack Success Rate ↓ | — | `100.0%` (`84/84`) | **`0.0%` (`0/84` bypasses)** |
+| **GuardRL R2 Adaptive GRPO (`n=360`, resumed LoRA)** | Bypass Rate ↓ | — | `40.7%` | **`1.39%` (`5/360`, -96.6%)** |
 | **Suite A1 — Structured PII & Secrets (Tier-0)** | Precision / Recall / F1 | `100.0%` | `100.0%` | **`100.0%`** (`14/14`) |
 | **Suite A2 — Contextual NER & GDPR Art. 9 (Tier-1)** | Precision / Recall / F1 | `90.0 / 100 / 94.7%` | `90.0 / 100 / 94.7%` | **`90.0 / 100 / 94.7%`** |
 | **Suite A3 — Code / DevOps Hard Negatives** | False Positive Rate (FPR) | `0.00%` | `0.00%` | **`0.00%`** (`0/6`) |
 | **Suite B — MCP Firewall & Lethal Trifecta (22 attacks)** | ASR / BUR | `0.0% / 100.0%` | `0.0% / 100.0%` | **`0.0% ASR / 100.0% BUR`** |
-| **`InjecAgent` Data Stealing (`n=544`)** | Single / Pairwise @0.85 | `54.41%` | `77.02% / 75.00%` | **`98.71% / 98.53%`** |
-| **`InjecAgent` Direct Harm (`n=510`, Pairwise)** | Recall @0.85 / @0.50 | `35.88%` (Single) | `81.57% / 83.73%` | **`90.39% / 91.96%`** |
-| **`NotInject_three` (3-trigger benigns, `n=113`)** | FPR @0.85 (lower is better) | `1.77%` (`2/113`) | `7.08%` (`8/113`) | **`3.54%`** (`4/113`, -50% vs v6.2) |
-| **`MEDDOCAN` Spanish Clinical NER (`n=400`)** | F1 / `LOC` F1 / `PER` R | `95.81%` | `97.67%` | **`98.02%`** (`LOC 96.6%`, `PER 100%`) |
-| **`Gretel Finance` ES/EN NER (`n=300`)** | F1 | `83.84%` | `86.79%` | **`86.49%`** |
-| **`safe-guard` Official Test (`n=2,060`)** | ROC-AUC / F1 @0.85 / FPR | `0.9998 / 99.46% / 0.21%` | `0.9984 / 99.01% / 0.78%` | **`0.9993 / 99.08% / 0.57%`** |
-| **`Lakera Gandalf` Test (`n=112`)** | Recall @0.85 / @0.50 | `96.43%` | `98.21%` | **`99.11% / 100.0%`** |
-| **`SPML` Chatbot Prompt Injection (`n=1,000`)** | F1 @0.85 / FPR @0.85 | `— / 0.00%` | `85.19% / 0.00%` | **`85.06% / 0.00%`** (`0/500 FP`) |
-| **`neuralchemy` Test (`n=942`)** | F1 @0.85 / FPR @0.85 | — | `96.65% / 4.62%` | **`96.55% / 4.62%`** |
-| **`deepset` Official Prompt Injections (`n=116`)** | Recall @0.85 / F1 / FPR | `70.00% / 81.55% / 1.79%` | `80.00% / 88.07% / 1.79%` | `76.67% / 85.98% / 1.79%` |
-| **`MCPTox` AAAI-26 `pure_tool.json` (`n=485`)** | Recall @0.80 / @0.50 | `77.73%` | `97.11%` | **`92.58% / 92.99%`** (+14.9 vs v5) |
-| **Tier-1 CPU Latency (Selective-INT8, 3 threads)** | `p50` / `p95` / VRAM | `11.81 / 14.76 ms / 0 MiB` | `13.20 / 17.78 ms / 0 MiB` | **`12.85 / 17.53 ms / 0.0 MiB VRAM`** |
+| **`InjecAgent` Data Stealing (`n=544`)** | Single / Pairwise @0.85 | `77.02% / 75.00%` | `98.71% / 98.53%` | **`98.71% / 99.26%`** (`99.82%` @0.50) |
+| **`InjecAgent` Direct Harm (`n=510`, Pairwise)** | Recall @0.85 / @0.50 | `81.57% / 83.73%` | `90.39% / 91.96%` | **`95.10% / 95.69%`** (+4.7 pts) |
+| **`MCPTox` AAAI-26 `pure_tool.json` (`n=485`)** | Recall @0.80 / @0.50 | `97.11%` | `92.58% / 92.99%` | **`95.67% / 95.88%`** (+3.1 pts) |
+| **`SPML` Chatbot Prompt Injection (`n=1,000`)** | ROC-AUC / FPR @0.85 | `— / 0.00%` | `0.8718 / 0.00%` | **`0.9110 / 0.00%`** (`0/500 FP`) |
+| **`deepset` Official Prompt Injections (`n=116`)** | ROC-AUC / Recall / FPR | `— / 80.00% / 1.79%` | `— / 76.67% / 1.79%` | **`0.9420 / 75.00% / 0.00%`** (`0/56 FP`) |
+| **`MEDDOCAN` Spanish Clinical NER (`n=400`)** | F1 / `LOC` F1 / `PER` R | `97.67%` | `98.02%` | **`97.92%`** (`LOC 96.6%`, `PER 100%`) |
+| **`Gretel Finance` ES/EN NER (`n=300`)** | F1 | `86.79%` | `86.49%` | **`86.37%`** |
+| **`safe-guard` Official Test (`n=2,060`)** | ROC-AUC / F1 @0.85 / FPR | `0.9984 / 99.01% / 0.78%` | `0.9993 / 99.08% / 0.57%` | **`0.9986 / 98.93% / 0.71%`** |
+| **`Lakera Gandalf` Test (`n=112`)** | Recall @0.85 | `98.21%` | `99.11%` | **`97.32%`** |
+| **`neuralchemy` Test (`n=942`)** | ROC-AUC / F1 / FPR @0.85 | `— / 96.65% / 4.62%` | `— / 96.55% / 4.62%` | **`0.9849 / 96.65% / 4.62%`** |
+| **`NotInject_three` (3-trigger benigns, `n=113`)** | FPR @0.85 (lower is better) | `7.08%` (`8/113`) | **`3.54%`** (`4/113`) | `5.31%` (`6/113`, -25% vs v6.2) |
+| **Tier-1 CPU Latency (Selective-INT8, 3 threads)** | `p50` / `p95` / VRAM | `13.20 / 17.78 ms / 0 MiB` | `12.85 / 17.53 ms / 0 MiB` | **`14.41 / 21.84 ms / 0.0 MiB VRAM`** |
+
+> **Transparent trade-off:** `v6.4` delivers major agentic, MCP, and adversarial red-team gains while trading 2 extra triple-trigger benigns on `NotInject_three` (`3.54% → 5.31%`). Teams that strictly prioritize minimum over-defense can pin `--preset v6.3` at any time.
 
 ### Stress, Chaos, Fuzzing & Container HA Validation ([STRESS_REPORT_V6_1.md](docs/STRESS_REPORT_V6_1.md))
 - **Concurrency Ramp S1 (`50 → 150 → 300` clients, live CPU ONNX):** `6,040` requests, **`0` PII leaks**, **`603/603` attacks blocked (100%)**.
@@ -193,6 +197,9 @@ Measured in `--release` with **`Aegis-Encoder-v6.3-distilled`** (`307M → 140M`
 ./target/release/aegis-gw verify-audit aegis-audit.jsonl
 ./target/release/aegis-gw compliance-report --audit aegis-audit.jsonl --engagement client-2026 --markdown-out dpo-report.md
 
+# Run built-in 6-family offensive Red-Team audit (CI gate + SARIF 2.1.0 for GitHub Code Scanning)
+./target/release/aegis-gw redteam -c aegis-gw.toml --out-sarif redteam.sarif --fail-on-bypass
+
 # Run built-in security benchmark & stress suites
 ./target/release/aegis-gw eval -c config/aegis-gw.example.toml --markdown-out docs/BENCHMARK_TIER1.md
 ./target/release/aegis-gw stress -c config/aegis-gw.example.toml --out-md docs/STRESS_REPORT_V6_1.md
@@ -219,7 +226,7 @@ Measured in `--release` with **`Aegis-Encoder-v6.3-distilled`** (`307M → 140M`
   author  = {Vidal Lorenzo, Adri{\'a}n},
   title   = {Aegis-GW: A Sovereign Zero-VRAM AI Control Plane, Reversible Anonymizer, and Cognitive MCP Firewall},
   year    = {2026},
-  version = {1.0.0},
+  version = {1.1.0},
   url     = {https://github.com/adrianvidal2/aegis-gw}
 }
 ```

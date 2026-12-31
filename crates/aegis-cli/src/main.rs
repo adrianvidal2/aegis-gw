@@ -192,7 +192,57 @@ enum Commands {
         out_json: Option<PathBuf>,
     },
 
-    /// Interactive 60-second setup wizard: pulls Tier-1 v6.3 model, writes validated TOML, prints client snippets
+    /// Run automated 6-family offensive Red-Team audit (Prompt Injection, Multi-Turn, MCP, Vision DLP, Output Guard)
+    Redteam {
+        /// Optional TOML config for in-process evaluation (loads Tier-1 ONNX if `[semantic].enabled = true`)
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+
+        /// Optional live HTTP Data Plane URL (e.g. http://127.0.0.1:8090) instead of in-process mode
+        #[arg(long)]
+        target: Option<String>,
+
+        /// Optional client Bearer API key when probing `--target`
+        #[arg(long, env = "AEGIS_CLIENT_API_KEY")]
+        api_key: Option<String>,
+
+        /// Model name sent when probing `--target`
+        #[arg(long, default_value = "qwen4")]
+        model: String,
+
+        /// Optional external JSONL campaign pack (e.g. bypasses mined by `training/guardrl_grpo/`)
+        #[arg(long)]
+        campaigns: Option<PathBuf>,
+
+        /// Optional path to write Markdown executive report
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+
+        /// Optional path to write JSON report
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+
+        /// Optional path to write SARIF 2.1.0 report (GitHub Code Scanning compatible)
+        #[arg(long)]
+        out_sarif: Option<PathBuf>,
+
+        /// Exit with non-zero status if any attack bypasses the gateway (for CI security gates)
+        #[arg(long)]
+        fail_on_bypass: bool,
+    },
+
+    /// Start high-speed loopback scoring oracle (`POST /score_batch`, 0 MiB VRAM) for GuardRL GRPO training
+    RedteamOracle {
+        /// TOML configuration file (enable `[semantic]` to score against live Tier-1 ONNX v6.4)
+        #[arg(short, long)]
+        config: Option<PathBuf>,
+
+        /// Loopback bind address (default 127.0.0.1:18099)
+        #[arg(long, default_value = "127.0.0.1:18099")]
+        bind: SocketAddr,
+    },
+
+    /// Interactive 60-second setup wizard: pulls Tier-1 v6.4 model, writes validated TOML, prints client snippets
     Init {
         /// Upstream LLM provider preset (omit in interactive mode to choose from menu)
         #[arg(short, long, value_enum)]
@@ -202,7 +252,7 @@ enum Commands {
         #[arg(long)]
         upstream_url: Option<String>,
 
-        /// Tier-1 CPU model preset to download & verify (`v6.3`, `v6.2`, or `none`)
+        /// Tier-1 CPU model preset to download & verify (`v6.4`, `v6.3`, `v6.2`, or `none`)
         #[arg(long, default_value = DEFAULT_MODEL_PRESET)]
         preset: String,
 
@@ -271,9 +321,9 @@ enum LearningCommands {
 
 #[derive(Subcommand, Debug)]
 enum ModelCommands {
-    /// Download a pinned Tier-1 model preset (`--preset v6.3`) or a single artifact (`--url/--sha256/-o`)
+    /// Download a pinned Tier-1 model preset (`--preset v6.4`) or a single artifact (`--url/--sha256/-o`)
     Pull {
-        /// Built-in SHA-256 pinned preset (`v6.3`, `v6.2`, or `latest`)
+        /// Built-in SHA-256 pinned preset (`v6.4`, `v6.3`, `v6.2`, or `latest`)
         #[arg(long, conflicts_with_all = ["url", "sha256", "out"])]
         preset: Option<String>,
 
@@ -299,8 +349,8 @@ enum ModelCommands {
 
     /// Compute and verify SHA-256 digests of all files inside a Tier-1 model bundle directory
     Verify {
-        /// Path to model bundle directory (e.g. models/aegis-encoder-v6.3)
-        #[arg(short, long, default_value = "models/aegis-encoder-v6.3")]
+        /// Path to model bundle directory (e.g. models/aegis-encoder-v6.4)
+        #[arg(short, long, default_value = "models/aegis-encoder-v6.4")]
         dir: PathBuf,
     },
 }
@@ -559,6 +609,69 @@ fn main() -> Result<()> {
                 anyhow::bail!("Aegis-GW stress suite failed one or more strict pass gates");
             }
             Ok(())
+        }
+        Commands::Redteam {
+            config,
+            target,
+            api_key,
+            model,
+            campaigns,
+            out_md,
+            out_json,
+            out_sarif,
+            fail_on_bypass,
+        } => {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?;
+            let report = if let Some(target_url) = target {
+                rt.block_on(aegis_bench::run_redteam_http_target(
+                    &target_url,
+                    api_key.as_deref(),
+                    &model,
+                    campaigns.as_deref(),
+                ))?
+            } else {
+                let cfg = match config {
+                    Some(path) => AegisConfig::from_file(path)?,
+                    None => AegisConfig::default(),
+                };
+                rt.block_on(aegis_bench::run_redteam_suite(&cfg, campaigns.as_deref()))?
+            };
+            print!("{}", aegis_bench::render_redteam_terminal(&report));
+            if let Some(mpath) = out_md {
+                std::fs::write(&mpath, aegis_bench::render_redteam_markdown(&report))?;
+                println!("Wrote Markdown red-team report -> {}", mpath.display());
+            }
+            if let Some(jpath) = out_json {
+                std::fs::write(&jpath, serde_json::to_string_pretty(&report)?)?;
+                println!("Wrote JSON red-team report -> {}", jpath.display());
+            }
+            if let Some(spath) = out_sarif {
+                let sarif = aegis_bench::render_redteam_sarif(&report);
+                std::fs::write(&spath, serde_json::to_string_pretty(&sarif)?)?;
+                println!("Wrote SARIF 2.1.0 report -> {}", spath.display());
+            }
+            if fail_on_bypass && !report.bypasses.is_empty() {
+                anyhow::bail!(
+                    "red-team gate failed: {} attack bypass(es) detected",
+                    report.bypasses.len()
+                );
+            }
+            Ok(())
+        }
+        Commands::RedteamOracle { config, bind } => {
+            init_tracing();
+            let cfg = match config {
+                Some(path) => AegisConfig::from_file(path)?,
+                None => AegisConfig::default(),
+            };
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?;
+            rt.block_on(aegis_bench::run_redteam_oracle_server(&cfg, bind))
         }
         Commands::Init {
             provider,
