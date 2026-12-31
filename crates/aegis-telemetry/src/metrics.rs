@@ -466,12 +466,7 @@ impl TelemetryStore {
             if delta >= 0 {
                 up.queued.fetch_add(delta as u64, Ordering::Relaxed);
             } else {
-                let dec = (-delta) as u64;
-                let _ = up
-                    .queued
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                        Some(v.saturating_sub(dec))
-                    });
+                atomic_saturating_sub(&up.queued, (-delta) as u64);
             }
         }
     }
@@ -481,12 +476,7 @@ impl TelemetryStore {
             if delta >= 0 {
                 up.in_flight.fetch_add(delta as u64, Ordering::Relaxed);
             } else {
-                let dec = (-delta) as u64;
-                let _ =
-                    up.in_flight
-                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                            Some(v.saturating_sub(dec))
-                        });
+                atomic_saturating_sub(&up.in_flight, (-delta) as u64);
             }
         }
     }
@@ -1129,4 +1119,15 @@ fn spawn_audit_writer(
         }
     });
     tx
+}
+
+fn atomic_saturating_sub(counter: &AtomicU64, dec: u64) {
+    let mut cur = counter.load(Ordering::Relaxed);
+    loop {
+        let next = cur.saturating_sub(dec);
+        match counter.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(observed) => cur = observed,
+        }
+    }
 }

@@ -105,8 +105,8 @@ fn encode_ipv4_proc(ip: Ipv4Addr, port: u16) -> String {
 fn encode_ipv6_proc(ip: Ipv6Addr, port: u16) -> String {
     let bytes = ip.octets();
     let mut out = String::with_capacity(37);
-    for chunk in bytes.chunks_exact(4) {
-        let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for &chunk in bytes.as_chunks::<4>().0 {
+        let word = u32::from_le_bytes(chunk);
         out.push_str(&format!("{word:08X}"));
     }
     out.push_str(&format!(":{port:04X}"));
