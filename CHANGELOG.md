@@ -4,6 +4,16 @@ All notable changes to **aegis-gw** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.2] — 2027-01-01
+
+### Security — Dependency CVE Patching & Automated RustSec CI Gate
+- **Patched 4 Runtime Dependencies (`0` known RustSec / GHSA CVEs in `Cargo.lock`):**
+  - Upgraded `zip` `2.6.1 → 9.10.1` (`deflate-flate2-zlib-rs`, pure Rust) fixing `GHSA-m665-v7pm-7grj` (Zip Cloaking dual-header parser differential), `GHSA-q7v9-x93c-xqv3`, `GHSA-8hxf-qr8p-62x4`, and `RUSTSEC-2026-0367/0368/0369`; updated OOXML inspection in `aegis-dlp` to fail-closed on inconsistent ZIP entry names.
+  - Upgraded `quick-xml` `0.37.5 → 0.43.0` fixing `RUSTSEC-2026-0194` (quadratic duplicate-attribute DoS) and `RUSTSEC-2026-0195` (unbounded namespace allocation), migrating OOXML/SVG text extraction to `quick-xml 0.43` with explicit `Event::GeneralRef` entity resolution.
+  - Upgraded `lopdf` `0.36.0 → 0.48.0` fixing `GHSA-6fj4-rcr3-r7rr` (stack overflow via deeply nested PDF objects).
+  - Upgraded `jsonwebtoken` `9.3.1 → 12.0.0` (`features = ["rust_crypto"]`, pure Rust over `rsa 0.10.0`, zero OpenSSL) fixing `GHSA-h395-gr6q-cpjc` (JWT type confusion).
+- **CI RustSec CVE Gate:** Added `cargo audit` to `.github/workflows/ci.yml` so every push and pull request is automatically checked against the RustSec Advisory Database, and upgraded `github/codeql-action/upload-sarif` to `v4`.
+
 ## [1.2.1] — 2026-12-31
 
 ### Maintainability, Clean-Code & Reproducible Builds

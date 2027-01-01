@@ -94,8 +94,9 @@ pub fn detect_document_format(
         // Peek inside ZIP entries to classify Office Open XML accurately
         if let Ok(mut archive) = ZipArchive::new(Cursor::new(bytes)) {
             for i in 0..archive.len().min(32) {
-                if let Ok(file) = archive.by_index(i) {
-                    let name = file.name();
+                if let Ok(file) = archive.by_index(i)
+                    && let Ok(name) = file.name()
+                {
                     if name.starts_with("word/") {
                         return DocumentFormat::Docx;
                     }
@@ -216,16 +217,21 @@ fn extract_ooxml_safe(
             }
         })?;
 
+        let name = entry
+            .name()
+            .map(|n| n.into_owned())
+            .map_err(|e| DlpExtractionError::Unreadable {
+                reason: format!("invalid or inconsistent ZIP entry name at #{i}: {e}"),
+            })?;
+
         let declared_size = entry.size();
         let compressed_size = entry.compressed_size().max(1);
         let ratio = declared_size as f64 / compressed_size as f64;
         if ratio > cfg.max_compression_ratio && declared_size > 64 * 1024 {
             return Err(DlpExtractionError::ZipBomb {
                 reason: format!(
-                    "compression ratio {:.1}x exceeds limit {:.1}x in '{}'",
-                    ratio,
-                    cfg.max_compression_ratio,
-                    entry.name()
+                    "compression ratio {:.1}x exceeds limit {:.1}x in '{name}'",
+                    ratio, cfg.max_compression_ratio,
                 ),
             });
         }
@@ -239,7 +245,6 @@ fn extract_ooxml_safe(
             });
         }
 
-        let name = entry.name().to_string();
         if !name.ends_with(".xml") {
             continue;
         }
@@ -300,17 +305,25 @@ fn extract_xml_text_nodes(xml_bytes: &[u8], out: &mut String) {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Text(e)) => {
-                if let Ok(txt) = e.unescape() {
-                    let s = txt.trim();
-                    if !s.is_empty() {
-                        if !out.is_empty() {
-                            out.push(' ');
-                        }
-                        out.push_str(s);
-                        if out.len() >= MAX_EXTRACTED_CHARS {
-                            break;
-                        }
+                let s = e.as_ref().trim();
+                if !s.is_empty() {
+                    if !out.is_empty() {
+                        out.push(' ');
                     }
+                    out.push_str(s);
+                    if out.len() >= MAX_EXTRACTED_CHARS {
+                        break;
+                    }
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if let Some(resolved) = quick_xml::escape::resolve_xml_entity(r.as_ref()) {
+                    out.push_str(resolved);
+                } else if let Ok(Some(ch)) = r.resolve_char_ref() {
+                    out.push(ch);
+                }
+                if out.len() >= MAX_EXTRACTED_CHARS {
+                    break;
                 }
             }
             Ok(Event::Eof) => break,

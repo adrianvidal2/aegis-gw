@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.2.1"
+version = "1.2.2"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Adrian Vidal Lorenzo"]
@@ -39,11 +39,11 @@ futures-util = "0.3"
 http = "1.2"
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
-jsonwebtoken = "9"
-lopdf = { version = "0.36", default-features = false }
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
+lopdf = { version = "0.48", default-features = false }
 ort = "2.0.0-rc.15"
 proptest = "1.6"
-quick-xml = "0.37"
+quick-xml = "0.43"
 ratatui = "0.29"
 regex-automata = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
@@ -64,7 +64,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1.16", features = ["v4", "fast-rng"] }
 x509-parser = "0.17"
 zeroize = { version = "1.8", features = ["derive"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 aegis-core = { path = "crates/aegis-core" }
 aegis-telemetry = { path = "crates/aegis-telemetry" }

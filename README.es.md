@@ -23,7 +23,7 @@ Diseñado para proteger despliegues corporativos de LLMs y agentes **MCP** (Open
 
 ---
 
-## Recorrido en Vivo (`v1.2.1` · `Aegis-Encoder v6.4` · `0,0 MiB VRAM`)
+## Recorrido en Vivo (`v1.2.2` · `Aegis-Encoder v6.4` · `0,0 MiB VRAM`)
 
 <p align="center">
   <img src="docs/assets/aegis-v1-demo.gif" alt="Recorrido interactivo Consola Web Aegis-GW" width="100%" />

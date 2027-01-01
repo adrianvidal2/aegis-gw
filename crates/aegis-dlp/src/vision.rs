@@ -259,18 +259,25 @@ fn inspect_svg(bytes: &[u8]) -> ImageInspection {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Text(t)) => {
-                if let Ok(s) = t.unescape() {
-                    let trimmed = s.trim();
-                    if !trimmed.is_empty() && text.len() < MAX_METADATA_CHARS {
-                        text.push_str(trimmed);
-                        text.push('\n');
+                let trimmed = t.as_ref().trim();
+                if !trimmed.is_empty() && text.len() < MAX_METADATA_CHARS {
+                    text.push_str(trimmed);
+                    text.push('\n');
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if text.len() < MAX_METADATA_CHARS {
+                    if let Some(resolved) = quick_xml::escape::resolve_xml_entity(r.as_ref()) {
+                        text.push_str(resolved);
+                    } else if let Ok(Some(ch)) = r.resolve_char_ref() {
+                        text.push(ch);
                     }
                 }
             }
             Ok(Event::CData(c)) => {
-                let s = String::from_utf8_lossy(c.as_ref());
-                if !s.trim().is_empty() && text.len() < MAX_METADATA_CHARS {
-                    text.push_str(s.trim());
+                let trimmed = c.as_ref().trim();
+                if !trimmed.is_empty() && text.len() < MAX_METADATA_CHARS {
+                    text.push_str(trimmed);
                     text.push('\n');
                 }
             }

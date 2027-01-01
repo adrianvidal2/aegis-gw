@@ -265,13 +265,13 @@ Todas las releases (`v1.2.0+`) incluyen binarios multi-arquitectura (`linux-x86_
 sha256sum -c SHA256SUMS
 
 # 2. Verificar procedencia SLSA de cualquier tarball
-gh attestation verify aegis-gw-v1.2.1-linux-x86_64.tar.gz --repo adrianvidal2/aegis-gw
+gh attestation verify aegis-gw-v1.2.2-linux-x86_64.tar.gz --repo adrianvidal2/aegis-gw
 
 # 3. Verificar firma keyless Sigstore Cosign de la imagen Distroless en GHCR
-cosign verify ghcr.io/adrianvidal2/aegis-gw:v1.2.1 \
+cosign verify ghcr.io/adrianvidal2/aegis-gw:v1.2.2 \
   --certificate-identity-regexp="^https://github.com/adrianvidal2/aegis-gw/" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
 
 # 4. Verificar procedencia SLSA directamente sobre la imagen OCI
-gh attestation verify oci://ghcr.io/adrianvidal2/aegis-gw:v1.2.1 --repo adrianvidal2/aegis-gw
+gh attestation verify oci://ghcr.io/adrianvidal2/aegis-gw:v1.2.2 --repo adrianvidal2/aegis-gw
 ```

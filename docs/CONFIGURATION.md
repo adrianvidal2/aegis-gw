@@ -1,4 +1,4 @@
-# Configuration & Operations Reference (`aegis-gw v1.2.1`)
+# Configuration & Operations Reference (`aegis-gw v1.2.2`)
 
 This reference documents every TOML configuration section, HTTP header, Control Plane RBAC permission, operational endpoint, and common fail-closed troubleshooting rule for **`aegis-gw`**.
 

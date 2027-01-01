@@ -36,13 +36,13 @@ Every tagged release (`v1.2.0+`) publishes multi-architecture tarballs (`linux-x
 sha256sum -c SHA256SUMS
 
 # 2. Verify GitHub SLSA Build Provenance on any release tarball
-gh attestation verify aegis-gw-v1.2.1-linux-x86_64.tar.gz --repo adrianvidal2/aegis-gw
+gh attestation verify aegis-gw-v1.2.2-linux-x86_64.tar.gz --repo adrianvidal2/aegis-gw
 
 # 3. Verify keyless Sigstore Cosign signature on the GHCR Distroless container
-cosign verify ghcr.io/adrianvidal2/aegis-gw:v1.2.1 \
+cosign verify ghcr.io/adrianvidal2/aegis-gw:v1.2.2 \
   --certificate-identity-regexp="^https://github.com/adrianvidal2/aegis-gw/" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com"
 
 # 4. Verify SLSA provenance directly on the OCI container
-gh attestation verify oci://ghcr.io/adrianvidal2/aegis-gw:v1.2.1 --repo adrianvidal2/aegis-gw
+gh attestation verify oci://ghcr.io/adrianvidal2/aegis-gw:v1.2.2 --repo adrianvidal2/aegis-gw
 ```

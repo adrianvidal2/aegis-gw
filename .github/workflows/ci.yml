@@ -35,6 +35,10 @@ jobs:
       - name: Run strict Clippy (-D warnings, --locked)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      - name: Audit Cargo.lock for known RustSec CVEs
+        uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit
+
       - name: Verify embedded Web Console JS syntax (air-gapped /_ui/app.js)
         run: node --check crates/aegis-proxy/src/ui/app.js
 
@@ -49,7 +53,7 @@ jobs:
 
       - name: Upload Red-Team SARIF 2.1.0 to GitHub Code Scanning
         if: ${{ !cancelled() && hashFiles('aegis-redteam.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: aegis-redteam.sarif
           category: aegis-gw-redteam
